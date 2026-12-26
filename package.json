@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "test": "node --import tsx --test src/App.test.tsx src/utils/reconcile.test.ts src/utils/xlsxParse.test.ts src/utils/match.test.ts src/utils/jpegMeta.test.ts src/utils/exifMutate.test.ts"
+    "test": "node --import tsx --test src/App.test.tsx src/utils/reconcile.test.ts src/utils/xlsxParse.test.ts src/utils/match.test.ts src/utils/jpegMeta.test.ts src/utils/exifMutate.test.ts src/utils/ocrPreprocess.test.ts src/utils/boxExpand.test.ts src/utils/tokenLocate.test.ts src/utils/dedupeExtras.test.ts src/utils/heuristicOcr.test.ts"
   },
   "dependencies": {
     "piexifjs": "1.0.6",
