@@ -63,6 +63,6 @@ export function changes(actions: Record<Field, Action>, excel: FieldMap): FieldM
   return changed
 }
 
-export function applyChanges(original: Uint8Array, changed: FieldMap, duplicate: boolean, render: () => Uint8Array) {
+export function applyChanges<T>(original: Uint8Array, changed: FieldMap, duplicate: boolean, render: () => T) {
   return duplicate || Object.keys(changed).length ? render() : original
 }

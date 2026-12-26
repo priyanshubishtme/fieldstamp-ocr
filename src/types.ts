@@ -29,6 +29,7 @@ export interface Correction {
   values: FieldMap
 }
 export interface PhotoRecord {
+  settings: EditSettings
   path: string
   original: Uint8Array
   output: Uint8Array
@@ -41,4 +42,21 @@ export interface PhotoRecord {
   updatedTags: string[]
   engine: string
   error?: string
+}
+
+export type Rule = 'Remove Left, Keep Right' | 'Keep Left, Remove Right' | 'Edit Left Only'
+export type Method = 'surgical' | 'full redraw'
+export type Style = 'auto' | 'transparent' | 'semi-transparent' | 'solid' | 'clean-only'
+export interface EditSettings {
+  method: Method
+  rule: Rule
+  remove: boolean
+  phone: boolean
+  label: string
+  style: Style
+  scale: number
+  opacity: number
+  values: FieldMap
+  stamp?: Box
+  duplicate?: Box
 }
