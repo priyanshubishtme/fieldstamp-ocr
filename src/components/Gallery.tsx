@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
-import type { Field, PhotoRecord } from '../types'
+import type { Field, PhotoData, PhotoRecord } from '../types'
 
-export function useImage(bytes: Uint8Array) {
+export function useImage(bytes: PhotoData) {
   const [url, setUrl] = useState('')
   useEffect(() => {
-    const source = URL.createObjectURL(new Blob([bytes.slice()], { type: 'image/jpeg' }))
+    const source = URL.createObjectURL(bytes instanceof Blob ? bytes : new Blob([bytes.slice()], { type: 'image/jpeg' }))
     setUrl(source)
     return () => URL.revokeObjectURL(source)
   }, [bytes])

@@ -28,11 +28,12 @@ export interface Correction {
   notes: string
   values: FieldMap
 }
+export type PhotoData = Uint8Array | Blob
 export interface PhotoRecord {
   settings: EditSettings
   path: string
-  original: Uint8Array
-  output: Uint8Array
+  original: PhotoData
+  output: PhotoData
   correction?: Correction
   flags: Flag[]
   clusters: WatermarkCluster[]

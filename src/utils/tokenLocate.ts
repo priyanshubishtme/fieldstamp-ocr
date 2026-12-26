@@ -30,7 +30,7 @@ export function extractValues(text: string): FieldMap {
     for (const field of Object.keys(labels) as Field[]) {
       const label = line.match(labels[field])
       if (!label && field !== 'date' && field !== 'time') continue
-      const rest = label ? line.slice(label.index! + label[0].length).replace(/^[\s:=-]+/, '') : line
+      const rest = label ? line.slice(label.index! + label[0].length).replace(/^[\s:=]+/, '') : line
       const value = rest.match(valuePatterns[field])?.[0]
       if (value && !values[field]) values[field] = value.trim()
     }
@@ -49,7 +49,8 @@ export function locateValue(words: OcrWord[], field: Field, value: string): Box 
   for (const line of wordLines(words)) {
     const text = line.map(word => word.text).join(' ')
     const label = labels[field].exec(text)
-    const target = norm(value).replace(/\s*(?:km|ft|m)$/i, '')
+    const target = field === 'note' ? value.trim() : norm(value).replace(/\s*(?:km|ft|m)$/i, '')
+    if (!target || /^(?:ACC|Lat|Long|Elev|Note|GPS|km|ft|m|°):?$/i.test(target)) return
     const pattern = new RegExp(target.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&').replace(/\s+/g, '\\s+'), 'gi')
     for (const match of text.matchAll(pattern)) {
       const start = match.index!

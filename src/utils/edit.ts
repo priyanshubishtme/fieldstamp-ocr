@@ -1,7 +1,7 @@
-import { fields, type EditSettings, type Field, type PhotoRecord, type WatermarkCluster } from '../types'
+import { fields, type EditSettings, type Field, type PhotoData, type PhotoRecord, type WatermarkCluster } from '../types'
 import { reconcile, changes, applyChanges, numeric } from './reconcile'
 import { locateValue } from './tokenLocate'
-import { mutateExif, phoneStorage } from './exifMutate'
+import { mutateExif, phoneStorage, readExif } from './exifMutate'
 import { restoreMetadata } from './jpegMeta'
 import { erase, paintCard, paintToken, pixels } from './paint'
 
@@ -30,13 +30,14 @@ export function prepare(input: Pick<PhotoRecord, 'path' | 'original' | 'clusters
   if (input.engine === 'Pixel fallback') flags.push('OCR_FALLBACK')
   if (['latitude', 'longitude'].some(key => {
     const field = key as Field
-    return before[field] && settings.values[field] && numeric(before[field]!) !== numeric(settings.values[field]!)
+    const a = numeric(before[field] ?? ''), b = numeric(settings.values[field] ?? '')
+    return Number.isFinite(a) && Number.isFinite(b) && a !== b
   })) flags.push('GPS_MISMATCH')
   return { ...input, settings, before, after: { ...before, ...changed }, actions, flags,
-    output: input.original, updatedTags: [], error: !stamp && !settings.phone ? 'No watermark detected' : undefined }
+    output: input.original, updatedTags: [], error: !stamp && !settings.phone && input.correction ? 'No watermark detected' : undefined }
 }
 
-export function defaults(input: Pick<PhotoRecord, 'original' | 'path' | 'correction' | 'clusters'>): EditSettings {
+export function defaults(input: Pick<PhotoRecord, 'path' | 'correction' | 'clusters'> & { original: Uint8Array }): EditSettings {
   return { method: 'surgical', rule: 'Remove Left, Keep Right', remove: input.clusters.length > 1,
     phone: !!input.correction?.keepOriginal || phoneStorage(input.path, input.original),
     values: input.correction?.values ?? {}, style: 'auto', label: '', scale: 1, opacity: 0.55 }
@@ -53,6 +54,11 @@ export function paint(ctx: CanvasRenderingContext2D, record: PhotoRecord) {
     ctx.putImageData(image, 0, 0)
   }
   if (settings.method === 'full redraw') {
+    if (primary && settings.stamp) {
+      const image = ctx.getImageData(0, 0, width, height)
+      erase(image, pixels(primary.box, width, height), true)
+      ctx.putImageData(image, 0, 0)
+    }
     paintCard(ctx, pixels(stamp, width, height), after, primary ?? {
       box: stamp, side: 'left', rawText: '', words: [], values: {}, exact: false,
     }, settings)
@@ -65,15 +71,37 @@ export function paint(ctx: CanvasRenderingContext2D, record: PhotoRecord) {
   }
 }
 
+export async function photoBytes(photo: PhotoData) {
+  return photo instanceof Blob ? new Uint8Array(await photo.arrayBuffer()) : photo
+}
+
+// Undo the browser's orientation before restoring the original EXIF orientation tag.
+function originalOrientation(canvas: HTMLCanvasElement, orientation: number) {
+  const { width: w, height: h } = canvas
+  const transforms: Record<number, [number, number, number, number, number, number]> = {
+    2: [-1, 0, 0, 1, w, 0], 3: [-1, 0, 0, -1, w, h], 4: [1, 0, 0, -1, 0, h],
+    5: [0, 1, 1, 0, 0, 0], 6: [0, -1, 1, 0, 0, w], 7: [0, -1, -1, 0, h, w], 8: [0, 1, -1, 0, h, 0],
+  }
+  if (!transforms[orientation]) return canvas
+  const result = document.createElement('canvas')
+  result.width = orientation >= 5 ? h : w
+  result.height = orientation >= 5 ? w : h
+  const ctx = result.getContext('2d')!
+  ctx.setTransform(...transforms[orientation])
+  ctx.drawImage(canvas, 0, 0)
+  return result
+}
+
 export async function renderPhoto(input: Pick<PhotoRecord, 'path' | 'original' | 'clusters' | 'correction' | 'engine'>, settings: EditSettings) {
   const record = prepare(input, settings)
   const { duplicate, stamp } = selected(input.clusters, settings)
   const changed = changes(record.actions, settings.values)
   const allowed = !settings.phone && !!record.correction && !!stamp
-  const redraw = settings.method === 'full redraw' && !!(settings.label || settings.style === 'clean-only')
-  if (!allowed) return record
-  const output = await applyChanges(input.original, changed, !!duplicate || redraw, async () => {
-    const image = await createImageBitmap(new Blob([input.original.slice()], { type: 'image/jpeg' }))
+  const redraw = settings.method === 'full redraw' && settings.style === 'clean-only'
+  if (!allowed || (!duplicate && !redraw && !Object.keys(changed).length)) return record
+  const original = await photoBytes(input.original)
+  const output = await applyChanges(original, changed, !!duplicate || redraw, async () => {
+    const image = await createImageBitmap(new Blob([original.slice()], { type: 'image/jpeg' }))
     const canvas = document.createElement('canvas')
     canvas.width = image.width
     canvas.height = image.height
@@ -81,12 +109,13 @@ export async function renderPhoto(input: Pick<PhotoRecord, 'path' | 'original' |
     ctx.drawImage(image, 0, 0)
     image.close()
     paint(ctx, record)
-    const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(
+    const oriented = originalOrientation(canvas, Number(readExif(original)['0th'][274]))
+    const blob = await new Promise<Blob>((resolve, reject) => oriented.toBlob(
       result => result ? resolve(result) : reject(new Error('JPEG encoding failed')), 'image/jpeg', 1))
-    const encoded = restoreMetadata(input.original, new Uint8Array(await blob.arrayBuffer()))
+    const encoded = restoreMetadata(original, new Uint8Array(await blob.arrayBuffer()))
     const result = mutateExif(encoded, changed)
     record.updatedTags = result.updatedTags
     return result.bytes
   })
-  return { ...record, output }
+  return { ...record, output: output === original ? input.original : output }
 }

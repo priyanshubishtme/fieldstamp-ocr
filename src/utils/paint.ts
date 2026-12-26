@@ -56,7 +56,10 @@ export function erase(image: Pixels, box: Box, duplicate: boolean, colors?: Retu
     if (duplicate) {
       const dx = Math.min(i + 1, width - i), dy = Math.min(j + 1, height - j)
       color = mix(color, mix(left[j], right[j], u), dy / (dx + dy))
-      const grain = Math.min(1, dx / 4, dy / 4) * (Math.sin((i * 19 + j * 137) * 12.9898) * 1.4)
+      const feather = Math.min(1, dx / 4, dy / 4)
+      const edge = dx < dy ? (u < 0.5 ? left[j] : right[j]) : (v < 0.5 ? top[i] : bottom[i])
+      color = mix(edge, color, feather)
+      const grain = feather * (Math.sin((i * 19 + j * 137) * 12.9898) * 1.4)
       color = color.map(channel => channel + grain) as RGB
     }
     image.data.set(color, ((y + j) * image.width + x + i) * 4)
@@ -89,10 +92,11 @@ export function paintToken(ctx: CanvasRenderingContext2D, box: Box, value: strin
 
 export function stampLines(values: FieldMap, rawText: string, label: string) {
   const extra = dedupeExtras(rawText, values).filter(line => line !== label)
+  const measurement = (value: string | undefined) => value && (/(?:km|ft|m)\s*$/i.test(value) ? value : value + ' m')
   return [
     label, ...extra, [values.date, values.time].filter(Boolean).join(' '),
     values.latitude && 'Lat: ' + values.latitude, values.longitude && 'Long: ' + values.longitude,
-    [values.accuracy && 'ACC: ' + values.accuracy + ' m', values.elevation && 'Elev: ' + values.elevation + ' m'].filter(Boolean).join('   '),
+    [values.accuracy && 'ACC: ' + measurement(values.accuracy), values.elevation && 'Elev: ' + measurement(values.elevation)].filter(Boolean).join('   '),
     values.note && 'Note: ' + values.note,
   ].filter((line): line is string => !!line)
 }

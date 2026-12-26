@@ -8,3 +8,9 @@ test('ACC: 5.089 m isolates the value', () => {
   assert.equal(extractValues('ACC: 5.089 m').accuracy, '5.089')
   assert.equal(locateValue(words, 'accuracy', '5.08'), undefined)
 })
+
+test('signed coordinates and elevation retain their minus signs', () => {
+  assert.deepEqual(extractValues('Lat: -12.250°\nLong: -4.5°\nElev: -3 m'), {
+    latitude: '-12.250', longitude: '-4.5', elevation: '-3',
+  })
+})

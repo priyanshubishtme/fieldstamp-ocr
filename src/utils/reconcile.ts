@@ -1,7 +1,7 @@
 import { fields, type Action, type Field, type FieldMap } from '../types'
 
 export function norm(value = '') {
-  return value.replace(/[°'”"±]/g, '').trim().replace(/\s+/g, ' ').toLowerCase()
+  return value.replace(/[°'"±]/g, '').trim().replace(/\s+/g, ' ').toLowerCase()
 }
 
 export function parseDate(input: string) {

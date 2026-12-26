@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { fields, type Box, type EditSettings, type PhotoRecord } from '../types'
-import { prepare, renderPhoto, selected } from '../utils/edit'
+import { photoBytes, prepare, renderPhoto, selected } from '../utils/edit'
 import { localOCR, aiOCR } from '../worker/ocr'
 import { useImage } from './Gallery'
 import { methods, rules } from './Filters'
@@ -71,7 +71,8 @@ export function EditorModal({ record, close, save }: {
     setBusy(true)
     setError('')
     try {
-      const clusters = ai ? await aiOCR(input.original, input.clusters) : await localOCR(input.original)
+      const bytes = await photoBytes(input.original)
+      const clusters = ai ? await aiOCR(bytes, input.clusters) : await localOCR(bytes)
       setInput({ ...input, clusters, engine: ai ? 'AI OCR' : clusters.some(c => c.words.length) ? 'Local OCR' : 'Pixel fallback' })
       update({ stamp: undefined, duplicate: undefined, remove: clusters.length > 1 })
     } catch {
@@ -100,7 +101,7 @@ export function EditorModal({ record, close, save }: {
             <div className="mb-2 truncate text-sm font-semibold">Before</div>
             <div className="relative">
               <img src={before || undefined} alt="Before" className="w-full rounded-md" />
-              {stamp && <Overlay box={stamp} change={box => update({ stamp: box })} />}
+              {stamp && <Overlay box={stamp} change={box => update({ stamp: box, method: 'full redraw' })} />}
               {duplicate && <Overlay remove box={duplicate} change={box => update({ duplicate: box })} />}
             </div>
           </div>}
@@ -150,7 +151,7 @@ export function EditorModal({ record, close, save }: {
           {['auto', 'transparent', 'semi-transparent', 'solid', 'clean-only'].map(style => <option key={style}>{style}</option>)}
         </select></label>
         <label>Text Size<input type="range" min="0.5" max="1.5" step="0.05" value={settings.scale} onChange={e => update({ scale: +e.target.value })} /></label>
-        <label>Box Opacity<input type="range" min="0" max="1" step="0.05" value={settings.opacity} onChange={e => update({ opacity: +e.target.value })} /></label>
+        <label>Box Opacity<input type="range" min="0" max="1" step="0.05" value={settings.opacity} onChange={e => update({ opacity: +e.target.value, method: 'full redraw' })} /></label>
       </aside>
     </div>
   </dialog>
