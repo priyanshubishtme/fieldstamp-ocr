@@ -15,6 +15,6 @@ test('empty workspace shows three tabs, demo action and expandable processing lo
 test('a loaded batch switches the header to export and displays log entries', () => {
   const html = renderToStaticMarkup(<App hasBatch log={['Loaded 6 photos']} />)
   assert.match(html, /Download ZIP/)
-  assert.doesNotMatch(html, /Load Demo Batch/)
+  assert.doesNotMatch(html.split('</header>')[0], /Load Demo Batch/)
   assert.match(html, /Loaded 6 photos/)
 })

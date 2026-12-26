@@ -1,17 +1,40 @@
 import { useState } from 'react'
+import type { Correction, EditSettings, PhotoRecord } from './types'
+import { Filters, emptySelection, filtered } from './components/Filters'
+import { StatusBar, hasStatus, type Status } from './components/StatusBar'
+import { Gallery } from './components/Gallery'
+import { EditorModal } from './components/EditorModal'
+import { FlagsTab } from './components/FlagsTab'
+import { ExcelTab } from './components/ExcelTab'
+import { UploadStrip } from './components/UploadStrip'
 import { LogTerminal } from './components/LogTerminal'
 
 const tabs = ['Workspace', 'Flags', 'Excel'] as const
 type Tab = typeof tabs[number]
 
 interface AppProps {
+  records?: PhotoRecord[]
+  rows?: Correction[]
+  progress?: { done: number; total: number }
+  busy?: boolean
+  upload?: (kind: 'zip' | 'sheet', file: File) => void
+  template?: () => void
+  onSettings?: (settings: Pick<EditSettings, 'method' | 'rule'>) => void
+  save?: (record: PhotoRecord) => void
   hasBatch?: boolean
   onLoadDemo?: () => void
   onDownload?: () => void
   log?: readonly string[]
 }
 
-export function App({ hasBatch = false, onLoadDemo, onDownload, log = [] }: AppProps) {
+export function App({ records = [], rows = [], progress = { done: 0, total: 0 }, busy, upload, template,
+  onSettings, save, hasBatch = records.length > 0, onLoadDemo, onDownload, log = [] }: AppProps) {
+  const [selection, setSelection] = useState(emptySelection)
+  const [status, setStatus] = useState<Status>('All')
+  const [editing, setEditing] = useState<PhotoRecord>()
+  const [settings, setSettings] = useState<Pick<EditSettings, 'method' | 'rule'>>({ method: 'surgical', rule: 'Remove Left, Keep Right' })
+  const visible = filtered(records, selection).filter(record => hasStatus(record, status))
+  const edit = (record: PhotoRecord) => { if (!busy) setEditing(record) }
   const [active, setActive] = useState<Tab>('Workspace')
   const action = hasBatch ? onDownload : onLoadDemo
 
@@ -43,29 +66,31 @@ export function App({ hasBatch = false, onLoadDemo, onDownload, log = [] }: AppP
           <button
             className={`ml-auto rounded-lg px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed ${hasBatch ? 'bg-export' : 'bg-primary'}`}
             onClick={action}
-            disabled={!action}
+            disabled={!action || busy}
           >
             {hasBatch ? 'Download ZIP' : 'Load Demo Batch'}
           </button>
         </div>
       </header>
       <main className="mx-auto max-w-7xl space-y-5 p-4 sm:p-6">
-        <section className="card p-6" aria-label={active}>
-          {active === 'Workspace' && (
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="rounded-lg border border-dashed border-slate-300 p-6 font-medium">
-                Original Photos ZIP
-              </div>
-              <div className="rounded-lg border border-dashed border-slate-300 p-6 font-medium">
-                Correction Excel Sheet
-              </div>
-            </div>
-          )}
-          {active === 'Flags' && <p className="text-sm text-slate-500">No flags to review.</p>}
-          {active === 'Excel' && <p className="text-sm text-slate-500">No correction sheet loaded.</p>}
-        </section>
+        {active === 'Workspace' && <>
+          <UploadStrip disabled={!!busy || !upload} upload={upload ?? (() => {})} template={template ?? (() => {})}
+            demo={onLoadDemo ?? (() => {})} />
+          <section className="card p-4">
+            <Filters records={records} selection={selection} onSelect={setSelection} settings={settings}
+              onSettings={value => { setSettings(value); onSettings?.(value) }} disabled={!!busy} />
+            <StatusBar records={records} status={status} onStatus={setStatus} progress={progress} />
+          </section>
+          <Gallery records={visible} edit={edit} />
+        </>}
+        {active === 'Flags' && <FlagsTab records={records} edit={edit} />}
+        {active === 'Excel' && <ExcelTab rows={rows} records={records} />}
         <LogTerminal entries={log} />
       </main>
+      {editing && <EditorModal record={editing} close={() => setEditing(undefined)} save={record => {
+        save?.(record)
+        setEditing(undefined)
+      }} />}
     </>
   )
 }
