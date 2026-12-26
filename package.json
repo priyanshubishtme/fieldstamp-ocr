@@ -9,9 +9,10 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "test": "node --import tsx --test src/App.test.tsx src/utils/reconcile.test.ts src/utils/xlsxParse.test.ts src/utils/match.test.ts"
+    "test": "node --import tsx --test src/App.test.tsx src/utils/reconcile.test.ts src/utils/xlsxParse.test.ts src/utils/match.test.ts src/utils/jpegMeta.test.ts src/utils/exifMutate.test.ts"
   },
   "dependencies": {
+    "piexifjs": "1.0.6",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"

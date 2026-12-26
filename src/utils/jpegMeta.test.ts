@@ -1,0 +1,22 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { splitJPEG, isExif, joinJPEG, restoreMetadata } from './jpegMeta'
+import { mutateExif } from './exifMutate'
+
+function segment(marker: number, text: string) {
+  return [255, marker, 0, text.length + 2, ...new TextEncoder().encode(text)]
+}
+const jpeg = Uint8Array.of(255, 216, ...segment(224, 'JFIF'), ...segment(225, 'http://ns.adobe.com/xap/1.0/'),
+  ...segment(226, 'ICC_PROFILE'), ...segment(237, 'Photoshop IPTC'), ...segment(254, 'comment'),
+  255, 218, 0, 2, 17, 255, 0, 255, 217)
+
+test('GPS mutation keeps XMP, ICC, IPTC, COM and scan bytes', () => {
+  assert.deepEqual(joinJPEG(splitJPEG(jpeg)), jpeg)
+  const first = mutateExif(jpeg, { latitude: '10' }).bytes
+  const output = mutateExif(first, { longitude: '-5.25' }).bytes
+  const parts = splitJPEG(output)
+  assert.equal(parts[2].marker, 225)
+  assert.equal(parts.filter(isExif).length, 1)
+  assert.deepEqual(joinJPEG(parts.filter(part => !isExif(part))), jpeg)
+  assert.deepEqual(restoreMetadata(output, jpeg), output)
+})
