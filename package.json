@@ -7,14 +7,21 @@
     "node": "20.x"
   },
   "scripts": {
-    "dev": "vite",
+    "dev": "tsx server/index.ts",
+    "start": "node --import tsx server/index.ts",
     "build": "tsc --noEmit && vite build",
-    "test": "node --import tsx --test src/App.test.tsx src/utils/reconcile.test.ts src/utils/xlsxParse.test.ts src/utils/match.test.ts src/utils/jpegMeta.test.ts src/utils/exifMutate.test.ts src/utils/ocrPreprocess.test.ts src/utils/boxExpand.test.ts src/utils/tokenLocate.test.ts src/utils/dedupeExtras.test.ts src/utils/heuristicOcr.test.ts"
+    "test": "node --import tsx --test src/App.test.tsx src/utils/reconcile.test.ts src/utils/xlsxParse.test.ts src/utils/match.test.ts src/utils/jpegMeta.test.ts src/utils/exifMutate.test.ts src/utils/ocrPreprocess.test.ts src/utils/boxExpand.test.ts src/utils/tokenLocate.test.ts src/utils/dedupeExtras.test.ts src/utils/heuristicOcr.test.ts server/index.test.ts"
   },
   "dependencies": {
+    "//": "Google GenAI provides the required interactions API. Express types support strict server checks.",
+    "@google/genai": "1.45.0",
+    "@types/express": "5.0.3",
+    "express": "5.1.0",
     "piexifjs": "1.0.6",
     "react": "18.3.1",
     "react-dom": "18.3.1",
+    "sharp": "0.34.5",
+    "tesseract.js": "6.0.1",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {

@@ -4,5 +4,7 @@ import tailwindcss from 'tailwindcss'
 
 export default defineConfig({
   plugins: [react()],
+  optimizeDeps: { include: ['tesseract.js'] },
+  worker: { format: 'es' },
   css: { postcss: { plugins: [tailwindcss()] } },
 })
