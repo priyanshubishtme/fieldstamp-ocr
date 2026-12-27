@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import sharp from 'sharp'
-import { createApp, cropForAI } from './index'
+import { createApp } from './index'
 import { fields } from '../src/types'
 
 async function serve(app: ReturnType<typeof createApp>, after: (cleanup: () => void) => void) {
@@ -49,10 +49,9 @@ test('provider receives only the cropped JPEG and validated low-resolution schem
       }
     },
   }), cleanup => t.after(cleanup))
-  const bytes = Buffer.alloc(101 * 101 * 3, 255)
-  bytes.fill(0, 0, 55 * 101 * 3)
-  const input = await sharp(bytes, { raw: { width: 101, height: 101, channels: 3 } }).jpeg().toBuffer()
-  const request = () => fetch(url + '/api/gemini/ocr', { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: new Uint8Array(input) })
+  const bytes = Buffer.alloc(101 * 46 * 3, 255)
+  const input = await sharp(bytes, { raw: { width: 101, height: 46, channels: 3 } }).jpeg().toBuffer()
+  const request = () => fetch(url + '/api/gemini/ocr', { method: 'POST', headers: { 'Content-Type': 'image/jpeg', 'X-Photo-Height': '101' }, body: new Uint8Array(input) })
   const response = await request()
   assert.equal(response.status, 200)
   assert.deepEqual(await response.json(), { clusters: [cluster], cropTop: 55 / 101, usage: { inputTokens: 100, outputTokens: 75 } })
@@ -73,12 +72,15 @@ test('local OCR assets are available when Gemini is disabled', async t => {
   assert.equal((await fetch(url + '/api/gemini/ocr', { method: 'POST' })).status, 503)
 })
 
-test('only bottom 45 percent reaches resized JPEG', async () => {
-  const bytes = Buffer.alloc(100 * 100 * 3, 255)
-  bytes.fill(0, 0, 55 * 100 * 3)
-  const input = await sharp(bytes, { raw: { width: 100, height: 100, channels: 3 } }).png().toBuffer()
-  const crop = sharp(await cropForAI(input))
-  assert.equal((await crop.metadata()).width, 768)
-  assert.equal((await crop.metadata()).height, 346)
-  assert.equal((await crop.raw().toBuffer())[0], 255)
+test('rejects an uncropped frame or missing band metadata before any provider call', async t => {
+  let calls = 0
+  const url = await serve(createApp('', { async create() { calls++; return { outputs: [] } } }), cleanup => t.after(cleanup))
+  const image = await sharp({create: { width: 100, height: 100, channels: 3, background: '#fff' }}).jpeg().toBuffer()
+  for (const height of ['', '100', 'NaN', '-1']) {
+    const response = await fetch(url + '/api/gemini/ocr', {
+      method:'POST', headers: { 'Content-Type': 'image/jpeg', 'X-Photo-Height': height }, body: new Uint8Array(image),
+    })
+    assert.equal(response.status, 400)
+  }
+  assert.equal(calls, 0)
 })

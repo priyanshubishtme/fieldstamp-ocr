@@ -1,13 +1,28 @@
-import { fields, type WatermarkCluster } from '../types'
-import { valid } from '../utils/reconcile'
-import { locateValue } from '../utils/tokenLocate'
-import { parseClusters, type OcrUsage } from './ocrResponse'
+import type { EditSettings, PhotoRecord, WatermarkCluster } from '../types'
+import { exactLocal, type requestGemini } from './band'
+import type { OcrUsage } from './ocrResponse'
+import type { generateBatch } from '../demo/generateBatch'
+
+type PhotoInput = Pick<PhotoRecord, 'path' | 'original' | 'clusters' | 'correction' | 'engine'>
+interface Tasks {
+  scan: { photo: Blob }
+  gemini: { photo: Blob; local: WatermarkCluster[] }
+  render: { input: PhotoInput; settings: EditSettings }
+  demo: Record<never, never>
+}
+interface Results {
+  scan: WatermarkCluster[]
+  gemini: Awaited<ReturnType<typeof requestGemini>>
+  render: Omit<PhotoRecord, keyof PhotoInput | 'settings' | 'output'> & { output?: Uint8Array }
+  demo: Awaited<ReturnType<typeof generateBatch>>
+}
+export type Task = { [K in keyof Tasks]: { id: number; kind: K } & Tasks[K] }[keyof Tasks]
 
 const workers: { worker: Worker; pending: number }[] = []
 export const browserOcrParallelism = typeof navigator === 'undefined' ? 2 :
   Math.max(2, Math.min(4, Math.floor((navigator.hardwareConcurrency || 4) / 2)))
 let nextId = 0
-export function localOCR(bytes: Uint8Array) {
+function submit<K extends keyof Tasks>(kind: K, payload: Tasks[K]) {
   let slot = workers.find(item => item.pending === 0)
   if (!slot && workers.length < browserOcrParallelism) {
     slot = { worker: new Worker(new URL('./ocr.worker.ts', import.meta.url), { type: 'module' }), pending: 0 }
@@ -17,7 +32,7 @@ export function localOCR(bytes: Uint8Array) {
   const active = entry.worker
   entry.pending++
   const id = ++nextId
-  return new Promise<WatermarkCluster[]>((resolve, reject) => {
+  return new Promise<Results[K]>((resolve, reject) => {
     const cleanup = () => {
       entry.pending--
       active.removeEventListener('message', listener)
@@ -36,48 +51,37 @@ export function localOCR(bytes: Uint8Array) {
       if (data.id !== id) return
       cleanup()
       if (data.error) reject(new Error(data.error))
-      else resolve(data.clusters)
+      else resolve(data.result)
     }
     active.addEventListener('message', listener)
     active.addEventListener('error', failed)
-    active.postMessage({ id, bytes })
+    try { active.postMessage({ id, kind, ...payload }) }
+    catch (error) { cleanup(); reject(error) }
   })
 }
 
-export async function aiOCR(bytes: Uint8Array, local: WatermarkCluster[], onUsage?: (usage: OcrUsage) => void) {
-  if (local.length && local.every(cluster => cluster.exact)) return local
-  const response = await fetch('/api/gemini/ocr', { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: bytes.slice(), signal: AbortSignal.timeout(30000) })
-  if (!response.ok) throw new Error('AI OCR unavailable')
-  const result = await response.json()
-  if (result.usage) onUsage?.(result.usage)
-  return mapRemoteClusters(result, local)
+function photoBlob(bytes: Uint8Array) {
+  return new Blob([bytes.buffer instanceof ArrayBuffer ? bytes as Uint8Array<ArrayBuffer> : bytes.slice()], {type:'image/jpeg'})
 }
 
-function mapRemoteClusters(result: { cropTop: number; words?: Partial<Record<'left' | 'right', WatermarkCluster['words']>> }, local: WatermarkCluster[] = []) {
-  const { cropTop } = result
-  if (typeof cropTop !== 'number' || cropTop < 0 || cropTop > 0.55 || !Number.isFinite(cropTop)) {
-    throw new Error('Invalid OCR crop')
-  }
-  const merged = new Map(local.map(cluster => [cluster.side, cluster]))
-  for (const item of parseClusters(result)) {
-    const [top, left, bottom, right] = item.box_2d
-    const { side } = item
-    const prior = local.find(cluster => cluster.side === side)
-    if (prior?.exact) continue
-    const values = { ...prior?.values }
-    for (const field of fields) if (item[field].trim() && valid(field, item[field])) values[field] = item[field]
-    const words = prior?.words ?? result.words?.[side] ?? []
-    const exact = !!result.words && fields.every(field => values[field] && locateValue(words, field, values[field]!))
-    merged.set(side, {
-      side, values, localValues: prior?.localValues ?? prior?.values ?? (result.words ? values : {}),
-      words, exact,
-      localBox: prior?.words.length ? prior.localBox ?? prior.box : undefined,
-      rawText: item.rawText || prior?.rawText || '', locationText: item.locationText || prior?.locationText,
-      backgroundStyle: item.backgroundStyle, textColor: item.textColor,
-      box: { x: left, y: cropTop + top * (1 - cropTop), width: right - left, height: (bottom - top) * (1 - cropTop) },
-    })
-  }
-  return [...merged.values()]
+export const generateDemo = () => submit('demo', {})
+export const localOCR = (bytes: Uint8Array) => submit('scan', { photo: photoBlob(bytes) })
+
+export async function renderInWorker(input: PhotoInput, settings: EditSettings): Promise<PhotoRecord> {
+  const { original, path, correction, clusters, engine } = input
+  const result = await submit('render', {
+    input: {path, correction, clusters, engine, original: original instanceof Blob ? original : photoBlob(original)},
+    settings,
+  })
+  // Structured cloning changes object identity. Preserve the editor's draft and the no-edit byte reference.
+  return { path, correction, clusters, engine, original, settings, ...result, output: result.output ?? original }
+}
+
+export async function aiOCR(bytes: Uint8Array, local: WatermarkCluster[], onUsage?: (usage: OcrUsage) => void) {
+  if (local.length && local.every(exactLocal)) return local
+  const result = await submit('gemini', { photo: photoBlob(bytes), local })
+  if (result.usage) onUsage?.(result.usage)
+  return result.clusters
 }
 
 export const maxAutomaticAiAttempts = 25
@@ -89,7 +93,7 @@ export function batchOCR(aiEnabled: boolean, engines: Partial<{ localOCR: typeof
     const clusters = await (engines.localOCR ?? localOCR)(bytes)
     count++
     if (aiEnabled && calls < Math.min(maxAutomaticAiAttempts, Math.floor(count / 5)) &&
-        (!clusters.length || clusters.some(c => !c.exact))) {
+        (!clusters.length || !clusters.every(exactLocal))) {
       calls++
       try {
         let usage: OcrUsage | undefined

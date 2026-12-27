@@ -28,26 +28,22 @@ const responseSchema = {
     clusters: { type: 'array', items: { type: 'object', properties, required: Object.keys(properties) } },
   },
 }
-const prompt = 'Read only watermark cards. Return one cluster per card. Use empty strings for absent fields. Preserve printed digits and precision. box_2d is [ymin,xmin,ymax,xmax] normalized to 0..1 within this crop. Include all lines in rawText.'
+const prompt = 'Return every watermark card, one per side (left or right). Copy exact glyphs for date, time, latitude, longitude, accuracy, elevation and note, including signs and trailing zeros. Leave missing fields empty. Include all lines in rawText. box_2d is [ymin,xmin,ymax,xmax] normalized to 0..1 within this crop.'
 
-async function prepareCrop(bytes: Buffer) {
-  const image = sharp(bytes, { limitInputPixels: 64000000 })
-  const { width, height, orientation } = await image.metadata()
-  if (!width || !height) throw new Error('Invalid image')
-  const rotated = orientation && orientation >= 5
-  const w = rotated ? height : width
-  const h = rotated ? width : height
-  const top = Math.floor(h * 0.55)
-  const crop = await image.rotate().extract({ left: 0, top, width: w, height: h - top })
-    .resize({ width: 768 }).jpeg({ quality: 82 }).toBuffer()
-  return { crop, cropTop: top / h }
-}
-
-export async function cropForAI(bytes: Buffer) {
-  return (await prepareCrop(bytes)).crop
+export async function prepareCrop(bytes: Buffer, height: number) {
+  if (!Number.isSafeInteger(height) || height < 2) throw new Error('Missing photo height')
+  const top = Math.floor(height * 0.55)
+  const band = sharp(bytes, { limitInputPixels: 32000000 })
+  const metadata = await band.metadata()
+  if (metadata.format !== 'jpeg' || metadata.height !== height - top || metadata.orientation && metadata.orientation !== 1) {
+    throw new Error('Expected the lower 45% of the photo')
+  }
+  const crop = await band.resize({ width: 768 }).jpeg({ quality: 82 }).toBuffer()
+  return { crop, cropTop: top / height }
 }
 
 async function recognize(provider: OcrProvider, crop: Buffer) {
+  // The installed Interactions SDK uses per-image resolution and response_format for JSON schema.
   const result = await provider.create({
     model: 'gemini-2.5-flash-lite', store: false, response_format: responseSchema,
     response_mime_type: 'application/json',
@@ -88,11 +84,17 @@ export function createApp(apiKey = process.env.GEMINI_API_KEY, provider?: OcrPro
   app.get('/api/health', (_request, response) => {
     response.json({ ok: true, aiConfigured: !!ai })
   })
-  app.post('/api/gemini/ocr', express.raw({ type: 'image/jpeg', limit: '32mb' }), async (request, response) => {
+  app.post('/api/gemini/ocr', express.raw({ type: 'image/jpeg', limit: '16mb' }), async (request, response) => {
     if (!ai) return response.status(503).json({ error: 'AI OCR is unavailable' })
     if (!Buffer.isBuffer(request.body)) return response.status(400).json({ error: 'Expected JPEG bytes' })
+    let band: Awaited<ReturnType<typeof prepareCrop>>
     try {
-      const { crop, cropTop } = await prepareCrop(request.body)
+      band = await prepareCrop(request.body, Number(request.get('X-Photo-Height')))
+    } catch {
+      return response.status(400).json({ error: 'Expected a JPEG watermark band with original height' })
+    }
+    try {
+      const { crop, cropTop } = band
       response.json({ ...await recognize(ai, crop), cropTop })
     } catch {
       response.status(502).json({ error: 'Unable to read watermark' })

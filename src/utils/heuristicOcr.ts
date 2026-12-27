@@ -1,6 +1,6 @@
 import type { WatermarkCluster } from '../types'
 
-export function heuristicOcr(data: Uint8ClampedArray, width: number, height: number): WatermarkCluster[] {
+export function heuristicOcr(data: Uint8ClampedArray, width: number, height: number, originY = 0): WatermarkCluster[] {
   const results: WatermarkCluster[] = []
   const top = Math.floor(height * 0.55)
   for (const side of ['left', 'right'] as const) {
@@ -11,7 +11,7 @@ export function heuristicOcr(data: Uint8ClampedArray, width: number, height: num
     for (let y = top; y < height; y++) {
       let count = 0, low = end, high = start
       for (let x = start + 2; x < end; x++) {
-        const i = (y * width + x) * 4
+        const i = ((y - originY) * width + x) * 4
         const diff = Math.abs(data[i] - data[i - 8]) + Math.abs(data[i + 1] - data[i - 7]) + Math.abs(data[i + 2] - data[i - 6])
         if (diff > 270) { count++; low = Math.min(low, x); high = x }
       }

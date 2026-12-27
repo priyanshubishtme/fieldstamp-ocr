@@ -2,15 +2,15 @@ import { useEffect, useRef, useState } from 'react'
 import { App, initialTools } from './App'
 import { download } from './components/Gallery'
 import { hasStatus } from './components/StatusBar'
-import { generateBatch, template } from './demo/generateBatch'
+import { template } from './demo/generateBatch'
 import type { Correction, EditSettings, PhotoRecord, WatermarkCluster } from './types'
-import { defaults, prepare, renderPhoto } from './utils/edit'
+import { defaults, prepare } from './utils/edit'
 import { flagsReport } from './utils/flagsReport'
 import { parseSheet } from './utils/xlsxParse'
 import { match } from './utils/match'
 import { countPhotos, createPhotoStorage, exportBatch, largeArchive, readPhotos } from './utils/zipClone'
 import { runBounded } from './utils/batchQueue'
-import { batchOCR, browserOcrParallelism } from './worker/ocr'
+import { batchOCR, browserOcrParallelism, generateDemo, renderInWorker } from './worker/ocr'
 
 type Tools = Pick<EditSettings, 'method' | 'rule'>
 
@@ -106,7 +106,7 @@ export function Studio() {
           }
           scanned++
         }
-        record = await renderPhoto(input, settings)
+        record = await renderInWorker(input, settings)
       } catch (error) {
         record = prepare(input, { ...tools, phone: false, remove: false, label: '', scale: 1, opacity: 0.55, style: 'auto', values: {} })
         record.error = error instanceof Error ? error.message : 'Processing failed'
@@ -188,7 +188,7 @@ export function Studio() {
           settings.stamp = undefined
           settings.duplicate = undefined
         }
-        const updated = await renderPhoto(record, settings)
+        const updated = await renderInWorker(record, settings)
         list.push(storage.current ? await storage.current.save(updated) : updated)
         setProgress({ done: list.length, total: records.length })
       }
@@ -203,7 +203,7 @@ export function Studio() {
     template={() => download(new Blob([template().slice()]), 'fieldstamp-template.xlsx')}
     onLoadDemo={() => void run(async () => {
       write('Preparing six demo photos…')
-      const demo = await generateBatch()
+      const demo = await generateDemo()
       await process(demo.source, parseSheet(demo.sheet), demo.clusters)
       setFiles({zip:'survey-demo.zip',sheet:'corrections-demo.xlsx'})
     })}

@@ -1,3 +1,6 @@
+import type { Task } from './ocr'
+import { readBand, requestGemini } from './band'
+import { renderPhoto } from '../utils/edit'
 import { createWorker, PSM } from 'tesseract.js'
 import { fields, type OcrWord, type WatermarkCluster } from '../types'
 import { mapWordBox, preprocess } from '../utils/ocrPreprocess'
@@ -19,14 +22,8 @@ async function setup() {
 }
 
 let engine: ReturnType<typeof setup> | undefined
-async function scan(bytes: Uint8Array) {
-  const image = await createImageBitmap(new Blob([bytes.slice()], { type: 'image/jpeg' }))
-  const { width, height } = image
-  const canvas = new OffscreenCanvas(width, height)
-  const context = canvas.getContext('2d', { willReadFrequently: true })!
-  context.drawImage(image, 0, 0)
-  image.close()
-  const top = Math.floor(height * 0.55)
+async function scan(photo: Blob) {
+  const { context, width, height, top } = await readBand(photo)
   const split = Math.floor(width / 2)
   const clusters: WatermarkCluster[] = []
   try {
@@ -35,11 +32,11 @@ async function scan(bytes: Uint8Array) {
       const x = side === 'left' ? 0 : split
       const w = side === 'left' ? split : width - split
       if (!w) continue
-      const region = context.getImageData(x, top, w, height - top)
+      const region = context.getImageData(x, 0, w, height - top)
       const processed = preprocess(region.data, w, height - top)
       const input = new OffscreenCanvas(processed.width, processed.height)
       input.getContext('2d')!.putImageData(new ImageData(processed.data, processed.width, processed.height), 0, 0)
-      const { data } = await worker.recognize(await input.convertToBlob(), {}, { blocks: true })
+      const { data } = await worker.recognize(input, {}, { blocks: true })
       const words: OcrWord[] = []
       for (const block of data.blocks ?? []) for (const para of block.paragraphs) {
         for (const line of para.lines) for (const word of line.words) {
@@ -62,16 +59,32 @@ async function scan(bytes: Uint8Array) {
   } catch {
     engine = undefined
   }
-  return clusters.length ? clusters : heuristicOcr(context.getImageData(0, 0, width, height).data, width, height)
+  return clusters.length ? clusters : heuristicOcr(context.getImageData(0, 0, width, height - top).data, width, height, top)
+}
+
+async function execute(task: Task) {
+  switch (task.kind) {
+    case 'scan': return scan(task.photo)
+    case 'gemini': return requestGemini(task.photo, task.local)
+    case 'demo': return (await import('../demo/generateBatch')).generateBatch()
+    case 'render': {
+      const record = await renderPhoto(task.input, task.settings)
+      const { flags, before, after, actions, updatedTags, duplicateAction, error, output } = record
+      return { flags, before, after, actions, updatedTags, duplicateAction, error,
+        output: output === record.original ? undefined : output }
+    }
+  }
 }
 
 let queue = Promise.resolve()
-self.onmessage = ({ data }: MessageEvent<{ id: number; bytes: Uint8Array }>) => {
+self.onmessage = ({ data }: MessageEvent<Task>) => {
   queue = queue.then(async () => {
     try {
-      self.postMessage({ id: data.id, clusters: await scan(data.bytes) })
-    } catch {
-      self.postMessage({ id: data.id, error: 'Unable to decode photo' })
+      const result = await execute(data)
+      const transfer = 'output' in result && result.output instanceof Uint8Array ? [result.output.buffer] : []
+      self.postMessage({ id: data.id, result }, { transfer })
+    } catch (error) {
+      self.postMessage({ id: data.id, error: error instanceof Error ? error.message : 'Photo processing failed' })
     }
   })
 }

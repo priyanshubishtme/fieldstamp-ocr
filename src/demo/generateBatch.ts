@@ -18,13 +18,12 @@ export function template() {
   return sheet([])
 }
 
-async function jpeg(canvas: HTMLCanvasElement) {
-  const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(
-    output => output ? resolve(output) : reject(new Error('Unable to encode demo')), 'image/jpeg', 1))
+async function jpeg(canvas: OffscreenCanvas) {
+  const blob = await canvas.convertToBlob({type:'image/jpeg', quality:1})
   return new Uint8Array(await blob.arrayBuffer())
 }
 
-function landscape(ctx: CanvasRenderingContext2D, index: number) {
+function landscape(ctx: OffscreenCanvasRenderingContext2D, index: number) {
   if (index > 1) {
     const palette = [
       ['#74b5f8','#ffe7ae','#839fc6','#507cb0','#326292','#194466','#123550'],
@@ -131,9 +130,7 @@ export async function generateBatch() {
     if (index === 4) { excel.accuracy = ''; excel.elevation = '' }
     rows.push([String(index), index <= 3 ? 'North' : 'South', index % 2 ? 'Ridge' : 'Valley', 'Survey', name,
       excel.date, excel.time, excel.latitude, excel.longitude, excel.accuracy, excel.elevation, excel.note, index === 5 ? 'yes' : '', ''])
-    const canvas = document.createElement('canvas')
-    canvas.width = 1600
-    canvas.height = 1200
+    const canvas = new OffscreenCanvas(1600,1200)
     const ctx = canvas.getContext('2d')!
     landscape(ctx, index)
     const exif = piexif.dump({ '0th': { 271: 'FieldStamp', 272: 'Survey camera' } })

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { fields, type Box, type EditSettings, type PhotoRecord } from '../types'
-import { photoBytes, prepare, renderPhoto, selected } from '../utils/edit'
-import { localOCR, aiOCR } from '../worker/ocr'
+import { photoBytes, prepare, selected } from '../utils/edit'
+import { localOCR, aiOCR, renderInWorker } from '../worker/ocr'
 import { useImage } from './Gallery'
 import { methods, rules } from './Filters'
 
@@ -61,7 +61,7 @@ export function EditorModal({ record, aiConfigured, close, save }: {
   useEffect(() => {
     let active = true
     const timer = setTimeout(() => {
-      renderPhoto(input, settings).then(result => {
+      renderInWorker(input, settings).then(result => {
         if (active) setPreview(result)
       }).catch(() => { if (active) setError('Preview failed') })
     }, 180)

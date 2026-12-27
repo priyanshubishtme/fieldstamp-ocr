@@ -1,21 +1,21 @@
 # FieldStamp Batch Studio
 
-Use Node 20.19.5 and run `npm ci` followed by `npm run dev`. Open [FieldStamp](http://127.0.0.1:5173). After installation, the app serves the OCR worker and English model locally. Upload, Local OCR, manual edits, previews and export work without a Gemini key.
+Use Node 20.19.5. Run `npm ci` followed by `npm run dev` and open [FieldStamp](http://127.0.0.1:5173). Use a browser with OffscreenCanvas and Web Worker support. Express serves the English Tesseract data locally.
 
-Set `GEMINI_API_KEY` on the server to make paid OCR available. Automatic fallback starts off in every session. When enabled, it attempts at most one request per five scanned photos, with a ceiling of 25 requests per batch. The editor’s paid OCR button requests an individual scan. The processing log reports automatic attempts and provider-reported tokens.
+Upload a ZIP of JPEG originals and an XLSX, XLS or CSV correction sheet in either order. Download Sample Template provides the column headings. Load Demo Batch generates six examples. Download ZIP includes the nested files and `flags-report.xlsx`. Allow space in browser storage for large archives.
 
-Upload a ZIP of JPEG originals and an XLSX, XLS or CSV correction sheet in either order. Download Sample Template provides the column headings. Load Demo Batch generates six examples. Download ZIP includes the nested files and `flags-report.xlsx`.
+## Processing
+
+A bounded worker pool handles photo decoding, OCR, stamp rendering, JPEG encoding, EXIF changes and demo generation. Each worker loads Tesseract on demand and reuses it. Surgical mode requires confident local value boxes. Uncertain fields are kept for review. The gallery and editor use the same renderer.
 
 EXIF editing creates a derivative re-stamp of the original photo.
 
-Run `npm test` for the Node tests and `npm run build` for the strict TypeScript check and production build. Set `NODE_ENV=production` and run `npm start` to serve the build.
+## Optional Gemini OCR
 
-## OCR experiment
+Local processing works without an API key. Set `GEMINI_API_KEY` on the server to enable AI OCR. Automatic fallback defaults to off. When enabled before import, it allows one attempt per five local scans, up to 25 per batch. Manual AI OCR is separate. Both skip the request when every local cluster has seven exact fields.
 
-Open `/experimental` to upload one JPEG and compare API and GPU OCR. API is selected on load. GPU mode sends the cropped watermark band to the configured vLLM vision model and falls back to the API on a timeout, an upstream error, an invalid response or missing GPU configuration. The result shows which provider answered.
+For AI OCR, the worker sends only the bottom 45% as a JPEG to `POST /api/gemini/ocr`, with the oriented image height in `X-Photo-Height`. Express checks the crop dimensions. Sharp resizes the band to 768 pixels wide at JPEG quality 82. Gemini 2.5 Flash-Lite receives a low-resolution image with structured JSON output and storage disabled. The processing log shows automatic attempts and provider-reported token counts. Actual cost depends on usage.
 
-Set `VLLM_BASE_URL` to an OpenAI-compatible base URL ending in `/v1`, and set `VLLM_MODEL` to the model ID served there. `VLLM_API_KEY` is optional. `VLLM_TIMEOUT_MS` defaults to 8000. Set `GEMINI_API_KEY` to enable the real API path and fallback. These settings stay on the server.
+## Checks
 
-Run `npm run dev:ocr-mock` and open [the mock experiment](http://127.0.0.1:5175/experimental) to exercise both modes using fixtures. Start with `OCR_MOCK_GPU_FAIL=1` to exercise fallback. Mock mode supplies both providers locally and ignores real provider credentials.
-
-Server CPU mode runs Tesseract on the server’s cropped band with two reusable workers. It uses the bundled English model. Run `npm run benchmark:ocr-cpu -- 32` for a loopback check with synthetic, two-watermark JPEGs. It measures cold startup, request handling, crop and OCR. The 2,000 photos/hour target is about 1.8 seconds per photo at sustained throughput. Measure real batches separately to include upload, editing and ZIP export.
+Run `npm test` and `npm run build`. With the development server running without a key, open [the browser fixture](http://127.0.0.1:5173/fieldstamp-pixel-check.html) to verify worker OCR, edits, unchanged originals and ZIP output. Set `NODE_ENV=production` and run `npm start` to serve the build.

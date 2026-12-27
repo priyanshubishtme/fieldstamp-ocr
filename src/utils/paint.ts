@@ -71,7 +71,7 @@ export function erase(image: Pixels, box: Box, duplicate: boolean, colors?: Retu
 
 const css = (rgb: RGB) => 'rgb(' + rgb.map(Math.round).join(',') + ')'
 
-function readPatch(ctx: CanvasRenderingContext2D, box: Box) {
+function readPatch(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, box: Box) {
   const x = Math.max(0, box.x - 1), y = Math.max(0, box.y - 1)
   const right = Math.min(ctx.canvas.width, box.x + box.width + 1)
   const bottom = Math.min(ctx.canvas.height, box.y + box.height + 1)
@@ -80,14 +80,14 @@ function readPatch(ctx: CanvasRenderingContext2D, box: Box) {
   return { image, local, write: () => ctx.putImageData(image, x, y, local.x, local.y, local.width, local.height) }
 }
 
-export function erasePatch(ctx: CanvasRenderingContext2D, box: Box) {
+export function erasePatch(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, box: Box) {
   if (box.width < 1 || box.height < 1) return
   const patch = readPatch(ctx, box)
   erase(patch.image, patch.local, true)
   patch.write()
 }
 
-export function paintToken(ctx: CanvasRenderingContext2D, box: Box, value: string, scale: number) {
+export function paintToken(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, box: Box, value: string, scale: number) {
   if (box.width < 1 || box.height < 1) return
   const patch = readPatch(ctx, box)
   const colors = sample(patch.image, patch.local)
@@ -120,7 +120,7 @@ export function stampLines(values: FieldMap, rawText: string, label: string) {
   ].filter((line): line is string => !!line)
 }
 
-export function paintCard(ctx: CanvasRenderingContext2D, box: Box, values: FieldMap, cluster: WatermarkCluster, settings: EditSettings) {
+export function paintCard(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, box: Box, values: FieldMap, cluster: WatermarkCluster, settings: EditSettings) {
   if (box.width < 1 || box.height < 1) return
   const patch = readPatch(ctx, box)
   const colors = sample(patch.image, patch.local, Math.max(1, Math.ceil(Math.sqrt(box.width * box.height / 12000))))

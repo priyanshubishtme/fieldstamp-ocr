@@ -2,14 +2,13 @@
 <h1>FieldStamp pixel verification</h1><pre id="result">Running</pre>
 <a href="/">Open workspace</a>
 <script type="module">
-import { generateBatch } from './src/demo/generateBatch.ts'
-import { defaults, renderPhoto } from './src/utils/edit.ts'
+import { defaults } from './src/utils/edit.ts'
 import { locateValue } from './src/utils/tokenLocate.ts'
 import { pixels } from './src/utils/paint.ts'
 import { parseSheet } from './src/utils/xlsxParse.ts'
 import { readPhotos, exportBatch } from './src/utils/zipClone.ts'
 import { flagsReport } from './src/utils/flagsReport.ts'
-import { localOCR } from './src/worker/ocr.ts'
+import { localOCR, renderInWorker as renderPhoto, generateDemo as generateBatch } from './src/worker/ocr.ts'
 import JSZip from 'jszip'
 const log = value => document.querySelector('#result').textContent += '\n' + JSON.stringify(value)
 async function decode(bytes) {
