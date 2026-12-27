@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
 import { App } from './App'
 import { download } from './components/Gallery'
+import { hasStatus } from './components/StatusBar'
 import { generateBatch, template } from './demo/generateBatch'
 import type { Correction, EditSettings, PhotoRecord, WatermarkCluster } from './types'
 import { defaults, prepare, renderPhoto } from './utils/edit'
 import { flagsReport } from './utils/flagsReport'
 import { parseSheet } from './utils/xlsxParse'
 import { match } from './utils/match'
-import { countPhotos, createPhotoStorage, exportBatch, readPhotos } from './utils/zipClone'
-import { batchOCR } from './worker/ocr'
+import { countPhotos, createPhotoStorage, exportBatch, largeArchive, readPhotos } from './utils/zipClone'
+import { runBounded } from './utils/batchQueue'
+import { batchOCR, browserOcrParallelism } from './worker/ocr'
 
 type Tools = Pick<EditSettings, 'method' | 'rule'>
 
@@ -17,14 +19,19 @@ export function Studio() {
   const [rows, setRows] = useState<Correction[]>([])
   const [records, setRecords] = useState<PhotoRecord[]>([])
   const [log, setLog] = useState<string[]>([])
-  const [progress, setProgress] = useState({ done: 0, total: 0 })
+  const [progress, setProgress] = useState<{ done: number; total: number; hourly?: number }>({ done: 0, total: 0 })
   const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState('')
+  const running = useRef(false)
   const [aiConfigured, setAiConfigured] = useState(false)
   const [aiEnabled, setAiEnabled] = useState(false)
   useEffect(() => {
     const controller = new AbortController()
     fetch('/api/health', { signal: controller.signal }).then(response => response.json())
-      .then(config => { if (!controller.signal.aborted) setAiConfigured(config.aiConfigured === true) })
+      .then(config => {
+        if (controller.signal.aborted) return
+        setAiConfigured(config.aiConfigured === true)
+      })
       .catch(() => {})
     return () => controller.abort()
   }, [])
@@ -35,36 +42,45 @@ export function Studio() {
     return () => window.removeEventListener('pagehide', cleanup)
   }, [])
   const [tools, setTools] = useState<Tools>({ method: 'surgical', rule: 'Remove Left, Keep Right' })
+  const demoClusters = useRef<Map<string, WatermarkCluster[]>>()
   const write = (line: string) => setLog(previous => [...previous, line])
 
   async function run(task: () => Promise<void>) {
+    if (running.current) return
+    running.current = true
     setBusy(true)
+    setProblem('')
     try { await task() }
-    catch (error) { write(error instanceof Error ? error.message : 'Batch failed') }
-    finally { setBusy(false) }
+    catch (error) {
+      const message = error instanceof Error ? error.message : 'Batch failed'
+      setProblem(message)
+      write(message)
+    }
+    finally { running.current = false; setBusy(false) }
   }
 
   async function process(file: Blob, sheet: Correction[], demo?: Map<string, WatermarkCluster[]>) {
     const total = await countPhotos(file)
     if (!total) throw new Error('No JPEG photos found')
-    await storage.current?.cleanup()
-    storage.current = total > 500 ? await createPhotoStorage() : undefined
-    const useAi = !demo && aiEnabled && aiConfigured
+    const previousStorage = storage.current
+    const nextStorage = largeArchive(file, total) ? await createPhotoStorage() : undefined
+    const fixture = demo
+    const useAi = !fixture && aiEnabled && aiConfigured
     const scan = batchOCR(useAi)
-    const list: PhotoRecord[] = []
+    const parallelism = browserOcrParallelism
     let attempts = 0, metered = 0, inputTokens = 0, outputTokens = 0, thoughtTokens = 0
-    setSource(file)
-    setRows(sheet)
-    setRecords([])
+    let scanned = 0, done = 0, failed = 0, corrected = 0, review = 0
+    const started = performance.now()
+    let lastUpdate = started
     setProgress({ done: 0, total })
-    write('Processing ' + total + ' photos')
-    await readPhotos(file, total, async (path, original) => {
+    write('Processing ' + total + ' photos · ' + (fixture ? 'Demo' : 'Local OCR'))
+    const work = async ({ path, original }: { path: string; original: Uint8Array }) => {
       const correction = match(path, sheet)
-      const input = { path, original, correction, clusters: demo?.get(path) ?? [], engine: demo ? 'Demo' : 'Local OCR' }
+      const input = { path, original, correction, clusters: fixture?.get(path) ?? [], engine: fixture ? 'Demo' : 'Local OCR' }
       let record: PhotoRecord
       try {
         const settings = { ...defaults(input), ...tools }
-        if (!demo && correction && !settings.phone) {
+        if (!fixture && correction && !settings.phone) {
           const { clusters, engine, aiAttempted, usage } = await scan(original)
           Object.assign(input, { clusters, engine })
           settings.remove = clusters.length > 1 && clusters.every(cluster => cluster.words.length && Object.keys(cluster.localValues ?? cluster.values).length)
@@ -75,17 +91,39 @@ export function Studio() {
             outputTokens += usage.outputTokens ?? 0
             thoughtTokens += usage.thoughtTokens ?? 0
           }
+          scanned++
         }
         record = await renderPhoto(input, settings)
       } catch (error) {
         record = prepare(input, { ...tools, phone: false, remove: false, label: '', scale: 1, opacity: 0.55, style: 'auto', values: {} })
         record.error = error instanceof Error ? error.message : 'Processing failed'
       }
-      list.push(storage.current ? await storage.current.save(record) : record)
-      setRecords([...list])
-      setProgress({ done: list.length, total })
-      write(path + ' · ' + (record.error ?? (record.output === original ? 'Kept original' : 'Edited')))
-    })
+      return nextStorage ? nextStorage.save(record) : record
+    }
+    try {
+      const list = await runBounded(submit => readPhotos(file, total, (path, original) => submit({ path, original })), parallelism, work, record => {
+        done++
+        if (record.error) failed++
+        if (record.output !== record.original) corrected++
+        if (hasStatus(record, 'Pending')) review++
+        const now = performance.now()
+        if (done === total || now - lastUpdate >= 250) {
+          lastUpdate = now
+          setProgress({ done, total, hourly: fixture ? undefined : Math.round((done - failed) * 3600000 / Math.max(1, now - started)) })
+        }
+      })
+      storage.current = nextStorage
+      demoClusters.current = demo
+      setSource(file)
+      setRows(sheet)
+      setRecords(list)
+    } catch (error) {
+      await nextStorage?.cleanup().catch(() => {})
+      setProgress({ done: records.length, total: records.length })
+      throw error
+    }
+    await previousStorage?.cleanup().catch(() => {})
+    write(done + ' processed · ' + scanned + ' OCR scans · ' + corrected + ' edited · ' + failed + ' failed · ' + review + ' need review')
     if (useAi) {
       write('AI OCR: ' + attempts + ' attempts for ' + total + ' photos, usage reported for ' + metered +
         ' (' + inputTokens + ' input, ' + outputTokens + ' output, ' + thoughtTokens + ' thought tokens)')
@@ -135,7 +173,7 @@ export function Studio() {
     })
   }
 
-  return <App records={records} rows={rows} progress={progress} busy={busy} log={log}
+  return <App records={records} rows={rows} progress={progress} busy={busy} log={log} problem={problem}
     aiConfigured={aiConfigured} aiEnabled={aiEnabled} onAiEnabled={setAiEnabled}
     upload={upload} save={save} onSettings={update}
     template={() => download(new Blob([template().slice()]), 'fieldstamp-template.xlsx')}

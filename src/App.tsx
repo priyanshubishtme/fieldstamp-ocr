@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { LayoutGrid, Flag, Sheet, Download, Layers, LoaderCircle, ShieldCheck, RotateCcw, FileDown, Play } from 'lucide-react'
 import type { Correction, EditSettings, PhotoRecord } from './types'
 import { Filters, emptySelection, filtered } from './components/Filters'
 import { StatusBar, hasStatus, type Status } from './components/StatusBar'
@@ -8,103 +9,111 @@ import { FlagsTab } from './components/FlagsTab'
 import { ExcelTab } from './components/ExcelTab'
 import { UploadStrip } from './components/UploadStrip'
 import { LogTerminal } from './components/LogTerminal'
-import { maxAutomaticAiAttempts } from './worker/ocr'
 
-const tabs = ['Workspace', 'Flags', 'Excel'] as const
-type Tab = typeof tabs[number]
+const tabs = { Workspace: LayoutGrid, Flags: Flag, Excel: Sheet }
+type Tab = keyof typeof tabs
+type Tools = Pick<EditSettings, 'method' | 'rule'>
+export const initialTools: Tools = { method: 'surgical', rule: 'Remove Left, Keep Right' }
 
 interface AppProps {
   records?: PhotoRecord[]
   rows?: Correction[]
-  progress?: { done: number; total: number }
+  progress?: { done: number; total: number; hourly?: number }
   busy?: boolean
+  problem?: string
   aiConfigured?: boolean
   aiEnabled?: boolean
   onAiEnabled?: (enabled: boolean) => void
+  files?: Partial<Record<'zip' | 'sheet', string>>
   upload?: (kind: 'zip' | 'sheet', file: File) => void
   template?: () => void
-  onSettings?: (settings: Pick<EditSettings, 'method' | 'rule'>) => void
+  settings?: Tools
+  onSettings?: (settings: Tools) => void
   save?: (record: PhotoRecord) => void
-  hasBatch?: boolean
+  onReset?: () => void
   onLoadDemo?: () => void
   onDownload?: () => void
   log?: readonly string[]
 }
 
-export function App({ records = [], rows = [], progress = { done: 0, total: 0 }, busy, upload, template,
-  aiConfigured = false, aiEnabled = false, onAiEnabled,
-  onSettings, save, hasBatch = records.length > 0, onLoadDemo, onDownload, log = [] }: AppProps) {
+function Brand() {
+  return <div className="brand">
+    <svg aria-hidden="true" width="36" height="36" viewBox="0 0 36 36" fill="none">
+      <rect width="36" height="36" rx="10" fill="#2563eb"/>
+      <path stroke="white" strokeWidth="2.2" strokeLinecap="round" d="M7 13V9Q7 7 9 7H13M23 7H27Q29 7 29 9V13M29 23V27Q29 29 27 29H23M13 29H9Q7 29 7 27V23"/>
+      <path fill="white" fillRule="evenodd" d="M18 26S11.6 19.7 11.6 16a6.4 6.4 0 1 1 12.8 0C24.4 19.7 18 26 18 26M18 13.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5"/>
+    </svg>
+    <span>FieldStamp</span><small>Batch Studio</small>
+  </div>
+}
+
+export function App({ records = [], rows = [], progress = { done: 0, total: 0 }, busy, problem, upload, template,
+  aiConfigured, aiEnabled, onAiEnabled, onSettings, settings = initialTools, save, onLoadDemo, onDownload, onReset,
+  log = [], files = {} }: AppProps) {
   const [selection, setSelection] = useState(emptySelection)
   const [status, setStatus] = useState<Status>('All')
   const [editing, setEditing] = useState<PhotoRecord>()
-  const [settings, setSettings] = useState<Pick<EditSettings, 'method' | 'rule'>>({ method: 'surgical', rule: 'Remove Left, Keep Right' })
-  const visible = filtered(records, selection).filter(record => hasStatus(record, status))
-  const edit = (record: PhotoRecord) => { if (!busy) setEditing(record) }
   const [active, setActive] = useState<Tab>('Workspace')
-  const action = hasBatch ? onDownload : onLoadDemo
-
-  return (
-    <>
-      <header className="sticky top-0 z-10 overflow-x-auto border-b border-slate-200 bg-white">
-        <div className="mx-auto flex h-16 w-max min-w-full items-center gap-6 whitespace-nowrap px-4 sm:px-6">
-          <div className="flex items-center gap-2 font-semibold tracking-tight">
-            <span className="rounded-lg bg-primary p-2 text-white" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <path d="M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6" />
-                <circle cx="12" cy="12" r="4" />
-              </svg>
-            </span>
-            FieldStamp <span className="font-medium text-slate-500">Batch Studio</span>
-          </div>
-          <nav aria-label="Studio" className="flex h-full gap-2">
-            {tabs.map(tab => (
-              <button
-                key={tab}
-                aria-current={active === tab ? 'page' : undefined}
-                onClick={() => setActive(tab)}
-                className="border-b-2 border-transparent px-3 text-sm font-medium text-slate-600 hover:text-primary aria-[current=page]:border-primary aria-[current=page]:text-primary"
-              >
-                {tab}
-              </button>
-            ))}
-          </nav>
-          <a href="/experimental" className="text-sm font-medium text-primary hover:underline">OCR experiment</a>
-          <button
-            className={`ml-auto rounded-lg px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed ${hasBatch ? 'bg-export' : 'bg-primary'}`}
-            onClick={action}
-            disabled={!action || busy}
-          >
-            {hasBatch ? 'Download ZIP' : 'Load Demo Batch'}
-          </button>
+  const scoped = filtered(records, selection)
+  const visible = scoped.filter(record => hasStatus(record, status))
+  const edit = (record: PhotoRecord) => { if (!busy) setEditing(record) }
+  const loaded = records.length > 0
+  const clearFilters = () => { setStatus('All'); setSelection(emptySelection) }
+  const demo = () => { clearFilters(); setActive('Workspace'); onLoadDemo?.() }
+  const partial = files.zip || files.sheet
+  return <>
+    <header className="masthead">
+      <div className="wrap">
+        <Brand />
+        <nav aria-label="Studio">
+          {(Object.keys(tabs) as Tab[]).map(tab => {
+            const Icon = tabs[tab]
+            return <button key={tab} aria-current={active === tab ? 'page' : undefined} onClick={() => setActive(tab)}>
+              <Icon size={17}/>{tab}
+            </button>
+          })}
+        </nav>
+        <button className={'btn ' + (loaded ? 'export' : 'primary')} onClick={loaded ? onDownload : demo} disabled={busy}>
+          {busy ? <LoaderCircle className="animate-spin"/> : loaded ? <Download/> : <Layers/>}
+          <span>{loaded ? 'Download ZIP' : 'Load Demo Batch'}</span>
+        </button>
+      </div>
+    </header>
+    <main className="wrap">
+      {problem && <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{problem}</p>}
+      <div className="heading">
+        <h1>{active === 'Workspace' ? 'Batch workspace' : active === 'Flags' ? 'Review flags' : 'Excel corrections'}</h1>
+        <div className="actions">
+          {active === 'Workspace' && (aiConfigured ?
+            <label className="flex items-center gap-2" title="Up to one Gemini request per five photos, limited to 25 per batch. Applies on import.">
+              <input type="checkbox" disabled={busy || loaded} checked={!!aiEnabled} onChange={e => onAiEnabled?.(e.target.checked)}/>
+              AI OCR fallback
+            </label> : <span className="local"><ShieldCheck size={16}/>Local OCR</span>)}
+          {partial && <button disabled={busy} className="link" onClick={() => {clearFilters(); onReset?.()}}><RotateCcw/>New batch</button>}
+          {active !== 'Flags' && <button className="link" onClick={template}><FileDown/>Download Sample Template</button>}
         </div>
-      </header>
-      <main className="mx-auto max-w-7xl space-y-5 p-4 sm:p-6">
-        {active === 'Workspace' && <>
-          <UploadStrip disabled={!!busy || !upload} upload={upload ?? (() => {})} template={template ?? (() => {})}
-            demo={onLoadDemo ?? (() => {})} />
-          <section className="card p-4">
-            <Filters records={records} selection={selection} onSelect={setSelection} settings={settings}
-              onSettings={value => { setSettings(value); onSettings?.(value) }} disabled={!!busy} />
-            {aiConfigured && <label className="mt-4 flex items-center gap-2">
-              <input type="checkbox" checked={aiEnabled} disabled={busy} onChange={event => onAiEnabled?.(event.target.checked)}
-                aria-describedby="ai-fallback-limit" />
-              Paid AI fallback
-              <span id="ai-fallback-limit" className="text-xs font-normal text-slate-500">
-                Up to 1 in 5 photos, maximum {maxAutomaticAiAttempts} requests per batch
-              </span>
-            </label>}
-            <StatusBar records={records} status={status} onStatus={setStatus} progress={progress} />
-          </section>
-          <Gallery records={visible} edit={edit} />
-        </>}
-        {active === 'Flags' && <FlagsTab records={records} edit={edit} />}
-        {active === 'Excel' && <ExcelTab rows={rows} records={records} />}
-        <LogTerminal entries={log} />
-      </main>
-      {editing && <EditorModal record={editing} aiConfigured={aiConfigured} close={() => setEditing(undefined)} save={record => {
-        save?.(record)
-        setEditing(undefined)
-      }} />}
-    </>
-  )
+      </div>
+      {active === 'Workspace' && <>
+        <UploadStrip files={files} disabled={!!busy} upload={(kind,file) => {clearFilters(); upload?.(kind,file)}} />
+        <Filters records={records} selection={selection} onSelect={setSelection} settings={settings}
+          onSettings={value => onSettings?.(value)} disabled={!!busy} />
+        <StatusBar records={scoped} status={status} onStatus={setStatus} progress={progress} />
+        {visible.length ? <Gallery key={status + JSON.stringify(selection)} records={visible} edit={edit} /> :
+          <section className="card empty">
+            {!loaded && <img src="/survey.svg" alt="" width="250" height="125"/>}
+            <h2>{busy ? 'Processing batch…' : loaded ? 'No matching photos' : partial ? 'One more file to go' : 'No photos yet'}</h2>
+            <p>{busy ? log.at(-1) : loaded ? 'Try another status or clear your filters.' : partial ?
+              'Add the ' + (files.zip ? 'correction sheet' : 'photos ZIP') + ' to start processing.' :
+              'Upload a photos ZIP and correction sheet to get started.'}</p>
+            {!busy && (loaded ? <button className="btn" onClick={clearFilters}>Clear filters</button> :
+              <button className="btn soft" onClick={demo}><Play/>Load Demo Batch (6 Photos)</button>)}
+          </section>}
+      </>}
+      {active === 'Flags' && <FlagsTab records={records} edit={edit} />}
+      {active === 'Excel' && <ExcelTab rows={rows} records={records} />}
+      <LogTerminal entries={log} />
+    </main>
+    {editing && <EditorModal record={editing} aiConfigured={!!aiConfigured} close={() => setEditing(undefined)}
+      save={record => {save?.(record); setEditing(undefined)}} />}
+  </>
 }

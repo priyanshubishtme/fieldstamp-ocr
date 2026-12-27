@@ -5,8 +5,8 @@ export default {
   theme: {
     extend: {
       colors: {
-        primary: '#1D4ED8',
-        export: '#047857',
+        primary: '#2563eb',
+        export: '#059669',
         terminal: '#0B1220',
       },
     },
