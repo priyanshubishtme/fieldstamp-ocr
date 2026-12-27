@@ -28,9 +28,13 @@ src/
   demo/
     generateBatch.ts
   worker/
+    band.ts
     ocr.ts
+    ocr.test.ts
     ocr.worker.ts
+    ocrResponse.ts
   utils/
+    batchQueue.ts
     jpegMeta.ts
     exifMutate.ts
     reconcile.ts
@@ -72,7 +76,7 @@ function changes(actions: Record<Field, Action>, excel: FieldMap): FieldMap
 
 Accept XLSX, XLS and CSV. Detect `record_id`, `block_name`, `site_name`, `activity`, `source_filename|filename`, output filename aliases, `new_date`, `new_time`, `latitude`, `longitude`, `acc|accuracy`, `elevation|altitude`, `watermark_note|stamp_note`, `keep_original` and `notes`. Use SheetJS `.w` for formatted values and raw CSV strings. Coerce Excel date serials and fractional times when their display strings need conversion. Accept DD-MM-YYYY, YYYY-MM-DD and AM/PM.
 
-Try exact filename, stem, proposed output filename, isolated record ID, fuzzy filename and unique Block+Site+Activity in that order. A tie at the first matching tier stays unmatched.
+Try full ZIP path, exact filename, stem, proposed output filename, isolated record ID, fuzzy filename and unique Block+Site+Activity in that order. A tie at the first matching tier stays unmatched.
 
 Resolve phone-storage and unmatched photos as issue-preserved. For other photos, blank cells are missing, normalized matches are unchanged, invalid values or unresolved surgical boxes are issue-preserved, and remaining fields update. Normalize by trimming, collapsing whitespace, lowercasing and removing degree signs, quotes and ±. Carry the exact display string in `changes`. Test each action, ambiguous matching and `6.0` versus `6.0000`.
 
@@ -91,7 +95,8 @@ Validate marker boundaries and lengths. Preserve fill bytes and retain the scan 
 ## 4. OCR preprocessing and geometry
 
 ```ts
-type Crop = { x: number; y: number; width: number; height: number }
+type Crop = { x: number; y: number }
+type CropOrigin = Crop & { fullWidth: number; fullHeight: number }
 type OcrBounds = { x0: number; y0: number; x1: number; y1: number }
 type FramePixels = { data: Uint8ClampedArray; width: number; height: number }
 
@@ -99,9 +104,9 @@ function preprocess(source: Uint8ClampedArray, width: number, height: number):
   { data: Uint8ClampedArray; width: number; height: number; scale: number; inverted: boolean }
 function mapWordBox(bounds: OcrBounds, crop: Crop, scale: number, fullWidth: number, fullHeight: number): Box
 function locateValue(words: OcrWord[], field: Field, value: string): Box | undefined
-function expandToCard(words: OcrWord[], side: 'left' | 'right', frame?: FramePixels): Box
+function expandToCard(words: OcrWord[], side: 'left' | 'right', frame?: FramePixels, origin?: CropOrigin): Box
 function dedupeExtras(rawText: string, values?: FieldMap): string[]
-function heuristicOcr(data: Uint8ClampedArray, width: number, height: number): WatermarkCluster[]
+function heuristicOcr(data: Uint8ClampedArray, width: number, height: number, originY?: number): WatermarkCluster[]
 ```
 
 Run PSM 6 on the left and right halves of the bottom 45%. Convert to grayscale, stretch the observed range and invert the stretched output only when mean <96 and range >40. Upscale crops narrower than 900px by 2×. Map each OCR edge by adding the crop origin after dividing by scale, then dividing by the corresponding full image dimension. Test both halves, both scales and odd dimensions.
@@ -112,17 +117,27 @@ Use OCR words as evidence. Match complete values, exclude labels and units, and 
 
 ```ts
 function localOCR(bytes: Uint8Array): Promise<WatermarkCluster[]>
-function aiOCR(bytes: Uint8Array, local: WatermarkCluster[]): Promise<WatermarkCluster[]>
+function aiOCR(bytes: Uint8Array, local: WatermarkCluster[], onUsage?: (usage: OcrUsage) => void): Promise<WatermarkCluster[]>
 // server
-function cropForAI(bytes: Buffer): Promise<Buffer>
+function prepareCrop(bytes: Buffer, height: number): Promise<{ crop: Buffer; cropTop: number }>
 function createApp(apiKey?: string): import('express').Express
 ```
 
-Use OffscreenCanvas and one reusable Tesseract instance with `{ blocks: true }`. Report worker errors, fall back to pixel regions if no reliable text is found, and avoid generating values from those regions. Exact requires seven valid fields with confirmed value boxes. Skip AI when all clusters are exact. Limit automated requests to at most one per five photos in the batch, including failed calls. Keep attempts local-first and verify call counts with mocked OCR.
+Use a bounded pool of two to four browser workers. Each loads one reusable Tesseract instance on demand and passes an OffscreenCanvas to recognition with `{ blocks: true }`. Report worker errors, fall back to pixel regions if no reliable text is found, and avoid generating values from those regions. Exact requires seven valid fields with confirmed value boxes. Skip AI when all clusters are exact. Limit automated attempts to the smaller of 25 and the number of completed local scans divided by five, rounded down. Count failures. Manual requests share the exact-field guard and have a separate budget. Keep attempts local-first and verify call counts with mocked OCR.
 
-`POST /api/gemini/ocr` accepts JPEG bytes on the app server. Send Gemini only the server-extracted bottom 45%, resized to 768px wide and encoded at JPEG quality 82. Use `gemini-2.5-flash-lite`, `store: false`, low image resolution and a JSON response schema through the installed Interactions SDK. Require clusters with `side`, `box_2d` as crop-relative `[top,left,bottom,right]` in 0–1, the seven fields, `locationText`, `rawText`, `backgroundStyle` and `textColor`. Validate the response and map crop coordinates once. AI cluster geometry can guide full redraw or review. Surgical mode still requires independent local token evidence. Keep the key server-side. `GET /api/health` returns exactly `{ ok: boolean, aiConfigured: boolean }`. Test configured and unconfigured health, crop-only outbound payload and low-resolution schema options.
+`POST /api/gemini/ocr` accepts a raw JPEG of the lower 45% from the browser worker. Include the oriented full image height H in `X-Photo-Height`. The worker crops from `floor(0.55 * H)` to the bottom and encodes at quality 0.95. Express checks the height and JPEG format before Sharp resizes to 768px wide and encodes at JPEG quality 82. The request body limit is 16 MiB. Use `gemini-2.5-flash-lite`, `store: false`, low image resolution and a JSON response schema through the installed Interactions SDK. Require clusters with `side`, `box_2d` as crop-relative `[top,left,bottom,right]` in 0–1, the seven fields, `locationText`, `rawText`, `backgroundStyle` and `textColor`. Validate the response and map crop coordinates once. AI cluster geometry can guide full redraw or review. Surgical mode still requires independent local token evidence. Keep the key server-side. `GET /api/health` returns exactly `{ ok: boolean, aiConfigured: boolean }`. Test configured and unconfigured health, crop-only outbound payload and low-resolution schema options.
+
+| HTTP status | OCR route result |
+| --- | --- |
+| 200 | Validated clusters, normalized crop offset and usage when provided |
+| 400 | Missing or invalid height, unexpected image format or crop dimensions |
+| 413 | Request exceeds the body limit |
+| 502 | Provider failed or returned invalid output |
+| 503 | Gemini is unconfigured |
 
 ## 6. Canvas edit
+
+Dispatch batch renders and editor previews through `renderInWorker`. Keep decoding, canvas operations, EXIF changes and JPEG encoding in the worker. Transfer changed output buffers and reuse the original object on the caller when the worker omits output. The worker also generates the demo.
 
 Default to surgical. Sample background RGB and variance and estimate foreground from the top 18% of contrast pixels. Fill uniform token regions with a matched gradient and textured regions with vertical column interpolation. Clip drawing to the confirmed value box and match baseline, size, color and shadow. Compare pre-encode canvas pixels to prove untouched regions remain identical. Confirm the dedicated stable, block-aligned demo JPEG has the same property after decoding its export.
 
@@ -142,6 +157,6 @@ function flagsReport(records: PhotoRecord[]): Uint8Array
 
 Generate six 1600×1200 JPEGs with a seeded PRNG and seeded EXIF applied to the final stamped JPEG. Cover ACC-only `5.089 → 6.0000`, left-card removal with retained right Note, matching date/time with changed GPS/ACC, double transparent cards with blank ACC/Elev, phone-storage byte pass-through and all-matched byte pass-through.
 
-Use JSZip through 500 photos. Above 500, use fflate streaming and disk-backed browser storage. Process entries sequentially and release payloads after processing. Preserve exact nested paths, folders and decompressed bytes for untouched entries. Add `flags-report.xlsx` with Flags Report, Double Watermarks and All Processed, including row identity, flags, rule, phone status, before/after values, edit method, changed/skipped fields, EXIF tags, metadata preservation and OCR engine. Test a six-entry clone, the 501-entry branch and report schema. Validate a representative large batch before claiming support at that scale.
+Use JSZip for small ordinary archives. Above 500 photos or at 512 MiB and larger, use streamed reads with fflate and disk-backed browser storage. Use zip.js for ZIP64 input and streamed export, copying compressed entries where possible. Bound concurrent processing with runBounded and retain input order. Preserve exact nested paths, folders and decompressed bytes for untouched entries. Add `flags-report.xlsx` with Flags Report, Double Watermarks and All Processed, including row identity, flags, rule, phone status, before/after values, edit method, changed/skipped fields, EXIF tags, metadata preservation and OCR engine. Test a six-entry clone, a 2,000-photo streaming fixture, ZIP64 input and report schema. Validate a representative large batch before claiming support at that scale.
 
 After the final stage, report the file list, commit IDs, actual test/build results and any unverified acceptance checks. Put full file contents in a source bundle if they exceed the response limit.
