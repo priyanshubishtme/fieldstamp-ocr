@@ -1,0 +1,78 @@
+<!doctype html><meta charset="utf-8"><title>FieldStamp pixel verification</title>
+<h1>FieldStamp pixel verification</h1><pre id="result">Running</pre>
+<a href="/">Open workspace</a>
+<script type="module">
+import { generateBatch } from './src/demo/generateBatch.ts'
+import { defaults, renderPhoto } from './src/utils/edit.ts'
+import { locateValue } from './src/utils/tokenLocate.ts'
+import { pixels } from './src/utils/paint.ts'
+import { parseSheet } from './src/utils/xlsxParse.ts'
+import { readPhotos, exportBatch } from './src/utils/zipClone.ts'
+import { flagsReport } from './src/utils/flagsReport.ts'
+import { localOCR } from './src/worker/ocr.ts'
+import JSZip from 'jszip'
+const log = value => document.querySelector('#result').textContent += '\n' + JSON.stringify(value)
+async function decode(bytes) {
+  const image = await createImageBitmap(new Blob([bytes]))
+  const canvas = new OffscreenCanvas(image.width, image.height)
+  const ctx = canvas.getContext('2d')
+  ctx.drawImage(image, 0, 0)
+  const result = ctx.getImageData(0, 0, image.width, image.height)
+  image.close()
+  return result
+}
+const check = (condition, name) => { if (!condition) throw new Error(name) }
+try {
+  const health = await fetch('/api/health').then(response => response.json())
+  check(health.ok && !health.aiConfigured, 'Expected a key-free server')
+  log(health)
+  const demo = await generateBatch()
+  const rows = parseSheet(demo.sheet)
+  const records = []
+  await readPhotos(demo.source, 6, async (path, original) => {
+    const input = {path, original, clusters: demo.clusters.get(path), correction: rows.find(row => path.endsWith('/' + row.filename)), engine:'Demo'}
+    const record = await renderPhoto(input, defaults(input))
+    records.push(record)
+    if (path.endsWith('01.jpg')) {
+      const before = await decode(original), after = await decode(record.output)
+      const box = pixels(locateValue(input.clusters[0].words, 'accuracy', '5.089'), before.width, before.height)
+      let inside = 0, outside = 0
+      for (let i = 0; i < before.data.length; i += 4) {
+        if (before.data[i] === after.data[i] && before.data[i+1] === after.data[i+1] && before.data[i+2] === after.data[i+2]) continue
+        const x = i / 4 % before.width, y = Math.floor(i / 4 / before.width)
+        if (x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height) inside++
+        else outside++
+      }
+      log({photo:1, inside, outside, accuracy:record.after.accuracy})
+      check(inside > 0 && outside === 0 && record.after.accuracy === '6.0000', 'Photo 1 pixel confinement failed')
+    }
+    if (path.endsWith('02.jpg')) {
+      const before = await decode(original), after = await decode(record.output)
+      const box = pixels(locateValue(input.clusters[1].words, 'note', 'North ridge'), before.width, before.height)
+      let notePixelsChangedOver5 = 0
+      for (let y = box.y; y < box.y+box.height; y++) for (let x = box.x; x < box.x+box.width; x++) {
+        const i = (y * before.width + x) * 4
+        if ([0,1,2].some(c=>Math.abs(before.data[i+c]-after.data[i+c])>5)) notePixelsChangedOver5++
+      }
+      log({photo:2, notePixelsChangedOver5, note:record.after.note, duplicate:record.duplicateAction})
+      check(record.after.note === 'North ridge' && record.duplicateAction && !notePixelsChangedOver5, 'Photo 2 retention failed')
+    }
+    if (/0[56]\.jpg$/.test(path)) {
+      const identical = record.output === original
+      check(identical, 'Expected original bytes for ' + path)
+      log({path, identical})
+    }
+  })
+  const zip = await JSZip.loadAsync(await exportBatch(demo.source, records, flagsReport(records)))
+  check(Object.keys(zip.files).length === 8 && zip.files['flags-report.xlsx'], 'Export contents failed')
+  for (const record of records) {
+    const bytes = await zip.file(record.path).async('uint8array')
+    check(bytes.length === record.output.length && bytes.every((value, i) => value === record.output[i]), 'Wrong export bytes')
+  }
+  log({archiveEntries:Object.keys(zip.files).length, report:true})
+  const clusters = await localOCR(records[0].original)
+  check(clusters.some(cluster => cluster.values.accuracy === '5.089' && locateValue(cluster.words,'accuracy','5.089')), 'Local OCR did not isolate ACC')
+  log({localOcr:clusters.map(cluster=>({side:cluster.side, accuracy:cluster.values.accuracy}))})
+  log('PASS')
+} catch (error) { log(String(error.stack ?? error)) }
+</script>

@@ -30,13 +30,14 @@ function dms(value: number) {
 
 export function mutateExif(original: Uint8Array, changed: Partial<FieldMap>) {
   const updatedTags: string[] = []
+  if (Object.keys(changed).every(key => key === 'note')) return { bytes: original, updatedTags }
   const exif = readExif(original)
   const gps = exif.GPS
   for (const field of ['latitude', 'longitude'] as const) {
     if (!changed[field]) continue
     const value = numeric(changed[field])
-    if (!Number.isFinite(value)) continue
     const lat = field === 'latitude'
+    if (!Number.isFinite(value) || Math.abs(value) > (lat ? 90 : 180)) continue
     const key = lat ? 2 : 4
     gps[key] = dms(value)
     gps[key - 1] = lat ? (value < 0 ? 'S' : 'N') : (value < 0 ? 'W' : 'E')

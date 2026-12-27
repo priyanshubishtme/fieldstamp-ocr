@@ -1,12 +1,19 @@
 import { createWorker, PSM } from 'tesseract.js'
 import { fields, type OcrWord, type WatermarkCluster } from '../types'
-import { preprocess } from '../utils/ocrPreprocess'
+import { mapWordBox, preprocess } from '../utils/ocrPreprocess'
+import { valid } from '../utils/reconcile'
 import { expandToCard } from '../utils/boxExpand'
 import { extractValues, locateValue, wordLines } from '../utils/tokenLocate'
 import { heuristicOcr } from '../utils/heuristicOcr'
 
 async function setup() {
-  const worker = await createWorker('eng')
+  const assets = new URL('/ocr-assets/', self.location.origin)
+  const worker = await createWorker('eng', undefined, {
+    workerPath: new URL('worker.min.js', assets).href,
+    corePath: assets.href,
+    langPath: assets.href,
+    workerBlobURL: false,
+  })
   await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_BLOCK })
   return worker
 }
@@ -27,6 +34,7 @@ async function scan(bytes: Uint8Array) {
     for (const side of ['left', 'right'] as const) {
       const x = side === 'left' ? 0 : split
       const w = side === 'left' ? split : width - split
+      if (!w) continue
       const region = context.getImageData(x, top, w, height - top)
       const processed = preprocess(region.data, w, height - top)
       const input = new OffscreenCanvas(processed.width, processed.height)
@@ -35,19 +43,20 @@ async function scan(bytes: Uint8Array) {
       const words: OcrWord[] = []
       for (const block of data.blocks ?? []) for (const para of block.paragraphs) {
         for (const line of para.lines) for (const word of line.words) {
-          const { x0, x1, y0, y1 } = word.bbox
-          const scale = processed.scale
-          words.push({ text: word.text, confidence: word.confidence, box: {
-            x: (x + x0 / scale) / width, y: (top + y0 / scale) / height,
-            width: (x1 - x0) / scale / width, height: (y1 - y0) / scale / height,
-          } })
+          const map = (bbox: typeof word.bbox) => mapWordBox(bbox, { x, y: top }, processed.scale, width, height)
+          words.push({ text: word.text, confidence: word.confidence, box: map(word.bbox),
+            symbols: word.symbols?.map(symbol => ({ text: symbol.text, confidence: symbol.confidence, box: map(symbol.bbox) })),
+          })
         }
       }
-      if (!words.length) continue
+      const boundaryWords = words.filter(word => (word.confidence ?? 0) >= 45)
+      if (!boundaryWords.length) continue
       const rawText = wordLines(words).map(line => line.map(word => word.text).join(' ')).join('\n')
       const values = extractValues(rawText)
-      const exact = fields.every(field => values[field] && locateValue(words, field, values[field]!))
-      clusters.push({ side, words, values, rawText, exact, box: expandToCard(words, side) })
+      const exact = fields.every(field => values[field] && valid(field, values[field]!) && locateValue(words, field, values[field]!))
+      clusters.push({ side, words, values, rawText, exact,
+        box: expandToCard(boundaryWords, side, region, { x, y: top, fullWidth: width, fullHeight: height }),
+      })
     }
   } catch {
     engine = undefined

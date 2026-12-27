@@ -115,7 +115,8 @@ export function paintCard(ctx: CanvasRenderingContext2D, box: Box, values: Field
     ctx.fillRect(box.x, box.y, box.width, box.height)
     ctx.globalAlpha = 1
   }
-  const lines = stampLines(values, cluster.rawText, settings.label)
+  const rawText = [cluster.rawText, cluster.locationText].filter(Boolean).join('\n')
+  const lines = stampLines(values, rawText, settings.label)
   const step = box.height / (lines.length + 0.6)
   ctx.font = Math.min(step * 0.86, step * 0.72 * settings.scale) + 'px Arial'
   ctx.fillStyle = cluster.textColor || css(colors.foreground)

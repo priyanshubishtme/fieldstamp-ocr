@@ -1,9 +1,9 @@
 import JSZip from 'jszip'
 import * as XLSX from 'xlsx'
 import piexif from 'piexifjs'
-import type { FieldMap, OcrWord, WatermarkCluster } from '../types'
-import { mutateExif } from '../utils/exifMutate'
-import { binary } from '../utils/jpegMeta'
+import type { OcrWord, WatermarkCluster } from '../types'
+import { mutateExif, readExif } from '../utils/exifMutate'
+import { replaceExif } from '../utils/jpegMeta'
 
 const header = ['record_id', 'block_name', 'site_name', 'activity', 'source_filename', 'new_date', 'new_time',
   'latitude', 'longitude', 'acc', 'elevation', 'watermark_note', 'keep_original', 'notes']
@@ -79,8 +79,8 @@ export async function generateBatch() {
     const ctx = canvas.getContext('2d')!
     landscape(ctx, index)
     const exif = piexif.dump({ '0th': { 271: 'FieldStamp', 272: 'Survey camera' } })
-    const base = piexif.insert(exif, binary(await jpeg(canvas)))
-    const initial = mutateExif(Uint8Array.from(base, c => c.charCodeAt(0)), before).bytes
+    const base = replaceExif(await jpeg(canvas), exif)
+    const initial = mutateExif(base, before).bytes
     const image = await createImageBitmap(new Blob([initial.slice()], { type: 'image/jpeg' }))
     ctx.drawImage(image, 0, 0)
     image.close()
@@ -145,7 +145,7 @@ export async function generateBatch() {
       }
     }
     const encoded = await jpeg(canvas)
-    const bytes = mutateExif(Uint8Array.from(piexif.insert(piexif.dump(piexif.load(binary(initial))), binary(encoded)), c => c.charCodeAt(0)), before).bytes
+    const bytes = replaceExif(encoded, piexif.dump(readExif(initial)))
     zip.file(path, bytes)
     clusters.set(path, cards)
   }

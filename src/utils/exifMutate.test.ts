@@ -1,6 +1,18 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mutateExif, readExif } from './exifMutate'
+import piexif from 'piexifjs'
+import { replaceExif } from './jpegMeta'
+
+test('no-op retains identity and signed longitude leaves unrelated tags intact', () => {
+  const original = replaceExif(empty, piexif.dump({ '0th': { 271: 'Camera', 274: 6 } }))
+  assert.equal(mutateExif(original, {}).bytes, original)
+  const exif = readExif(mutateExif(original, { longitude: '-4.50' }).bytes)
+  assert.equal(exif.GPS[3], 'W')
+  assert.deepEqual(exif.GPS[4], [[4,1], [30,1], [0,1000000]])
+  assert.equal(exif['0th'][271], 'Camera')
+  assert.equal(exif['0th'][274], 6)
+})
 
 const empty = Uint8Array.of(255, 216, 255, 218, 0, 2, 255, 217)
 test('date and time patch independently and preserve GPS rationals', () => {

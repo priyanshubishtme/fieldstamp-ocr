@@ -6,6 +6,7 @@ test('blank, normalized match, phone, invalid and unconfident values', () => {
   assert.equal(reconcile({}, { accuracy: ' ' }).accuracy, 'missing-in-excel')
   assert.equal(reconcile({ note: 'A  B' }, { note: ' a b ' }).note, 'matched-unchanged')
   assert.equal(reconcile({}, { accuracy: '5' }, { phone: true }).accuracy, 'issue-preserved')
+  assert.equal(reconcile({}, { accuracy: '5' }, { unmatched: true }).accuracy, 'issue-preserved')
   assert.equal(reconcile({}, { latitude: '91' }).latitude, 'issue-preserved')
   assert.equal(reconcile({}, { accuracy: '5' }, { confident: new Set() }).accuracy, 'issue-preserved')
 })

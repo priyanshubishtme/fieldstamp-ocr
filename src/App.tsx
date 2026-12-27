@@ -8,6 +8,7 @@ import { FlagsTab } from './components/FlagsTab'
 import { ExcelTab } from './components/ExcelTab'
 import { UploadStrip } from './components/UploadStrip'
 import { LogTerminal } from './components/LogTerminal'
+import { maxAutomaticAiAttempts } from './worker/ocr'
 
 const tabs = ['Workspace', 'Flags', 'Excel'] as const
 type Tab = typeof tabs[number]
@@ -17,6 +18,9 @@ interface AppProps {
   rows?: Correction[]
   progress?: { done: number; total: number }
   busy?: boolean
+  aiConfigured?: boolean
+  aiEnabled?: boolean
+  onAiEnabled?: (enabled: boolean) => void
   upload?: (kind: 'zip' | 'sheet', file: File) => void
   template?: () => void
   onSettings?: (settings: Pick<EditSettings, 'method' | 'rule'>) => void
@@ -28,6 +32,7 @@ interface AppProps {
 }
 
 export function App({ records = [], rows = [], progress = { done: 0, total: 0 }, busy, upload, template,
+  aiConfigured = false, aiEnabled = false, onAiEnabled,
   onSettings, save, hasBatch = records.length > 0, onLoadDemo, onDownload, log = [] }: AppProps) {
   const [selection, setSelection] = useState(emptySelection)
   const [status, setStatus] = useState<Status>('All')
@@ -79,6 +84,14 @@ export function App({ records = [], rows = [], progress = { done: 0, total: 0 },
           <section className="card p-4">
             <Filters records={records} selection={selection} onSelect={setSelection} settings={settings}
               onSettings={value => { setSettings(value); onSettings?.(value) }} disabled={!!busy} />
+            {aiConfigured && <label className="mt-4 flex items-center gap-2">
+              <input type="checkbox" checked={aiEnabled} disabled={busy} onChange={event => onAiEnabled?.(event.target.checked)}
+                aria-describedby="ai-fallback-limit" />
+              Paid AI fallback
+              <span id="ai-fallback-limit" className="text-xs font-normal text-slate-500">
+                Up to 1 in 5 photos, maximum {maxAutomaticAiAttempts} requests per batch
+              </span>
+            </label>}
             <StatusBar records={records} status={status} onStatus={setStatus} progress={progress} />
           </section>
           <Gallery records={visible} edit={edit} />
@@ -87,7 +100,7 @@ export function App({ records = [], rows = [], progress = { done: 0, total: 0 },
         {active === 'Excel' && <ExcelTab rows={rows} records={records} />}
         <LogTerminal entries={log} />
       </main>
-      {editing && <EditorModal record={editing} close={() => setEditing(undefined)} save={record => {
+      {editing && <EditorModal record={editing} aiConfigured={aiConfigured} close={() => setEditing(undefined)} save={record => {
         save?.(record)
         setEditing(undefined)
       }} />}

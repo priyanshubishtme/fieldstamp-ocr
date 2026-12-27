@@ -1,8 +1,21 @@
 import express from 'express'
 import sharp from 'sharp'
-import { GoogleGenAI } from '@google/genai'
+import { GoogleGenAI, type Interactions } from '@google/genai'
 import { createServer } from 'vite'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
 import { fields } from '../src/types'
+import { parseClusters } from '../src/worker/ocrResponse'
+
+const require = createRequire(import.meta.url)
+const tesseractRoot = dirname(require.resolve('tesseract.js/package.json'))
+const coreRoot = dirname(createRequire(join(tesseractRoot, 'package.json')).resolve('tesseract.js-core/package.json'))
+const englishRoot = dirname(require.resolve('@tesseract.js-data/eng/package.json'))
+
+type OcrProvider = {
+  create(request: Interactions.CreateModelInteractionParamsNonStreaming):
+    Promise<Pick<Interactions.Interaction, 'outputs' | 'usage'>>
+}
 
 const properties = {
   ...Object.fromEntries([...fields, 'locationText', 'rawText', 'textColor'].map(name => [name, { type: 'string' }])),
@@ -16,7 +29,7 @@ const responseSchema = {
   },
 }
 
-export async function cropForAI(bytes: Buffer) {
+async function prepareCrop(bytes: Buffer) {
   const image = sharp(bytes, { limitInputPixels: 64000000 })
   const { width, height, orientation } = await image.metadata()
   if (!width || !height) throw new Error('Invalid image')
@@ -24,30 +37,53 @@ export async function cropForAI(bytes: Buffer) {
   const w = rotated ? height : width
   const h = rotated ? width : height
   const top = Math.floor(h * 0.55)
-  return image.rotate().extract({ left: 0, top, width: w, height: h - top })
+  const crop = await image.rotate().extract({ left: 0, top, width: w, height: h - top })
     .resize({ width: 768 }).jpeg({ quality: 82 }).toBuffer()
+  return { crop, cropTop: top / h }
 }
 
-async function recognize(ai: GoogleGenAI, crop: Buffer) {
-  const options = { model: 'gemini-2.5-flash-lite', store: false, mediaResolution: 'LOW', responseSchema }
-  const result = await ai.interactions.create({
-    model: options.model, store: options.store, response_format: options.responseSchema,
+export async function cropForAI(bytes: Buffer) {
+  return (await prepareCrop(bytes)).crop
+}
+
+async function recognize(provider: OcrProvider, crop: Buffer) {
+  const result = await provider.create({
+    model: 'gemini-2.5-flash-lite', store: false, response_format: responseSchema,
     response_mime_type: 'application/json',
+    generation_config: { max_output_tokens: 768 },
     input: [
       { type: 'text', text: 'Read only watermark cards. Return one cluster per card. Use empty strings for absent fields. Preserve printed digits and precision. box_2d is [ymin,xmin,ymax,xmax] normalized to 0..1 within this crop. Include all lines in rawText.' },
-      { type: 'image', data: crop.toString('base64'), mime_type: 'image/jpeg', resolution: options.mediaResolution === 'LOW' ? 'low' : 'medium' },
+      { type: 'image', data: crop.toString('base64'), mime_type: 'image/jpeg', resolution: 'low' },
     ],
   })
   const output = result.outputs?.findLast(item => item.type === 'text')
   if (output?.type !== 'text' || !output.text) throw new Error('Empty OCR response')
-  const parsed = JSON.parse(output.text)
-  if (!Array.isArray(parsed.clusters)) throw new Error('Invalid OCR response')
-  return parsed
+  return {
+    clusters: parseClusters(JSON.parse(output.text)),
+    usage: result.usage && {
+      inputTokens: result.usage.total_input_tokens,
+      outputTokens: result.usage.total_output_tokens,
+      thoughtTokens: result.usage.total_thought_tokens,
+    },
+  }
 }
 
-export function createApp(apiKey = process.env.GEMINI_API_KEY) {
+export function createApp(apiKey = process.env.GEMINI_API_KEY, provider?: OcrProvider) {
   const app = express()
-  const ai = apiKey ? new GoogleGenAI({ apiKey }) : undefined
+  const ai = provider ?? (apiKey ? new GoogleGenAI({ apiKey }).interactions : undefined)
+  const localOcrFiles = {
+    'worker.min.js': join(tesseractRoot, 'dist', 'worker.min.js'),
+    'tesseract-core-lstm.wasm.js': join(coreRoot, 'tesseract-core-lstm.wasm.js'),
+    'tesseract-core-simd-lstm.wasm.js': join(coreRoot, 'tesseract-core-simd-lstm.wasm.js'),
+    'tesseract-core-lstm.wasm': join(coreRoot, 'tesseract-core-lstm.wasm'),
+    'tesseract-core-simd-lstm.wasm': join(coreRoot, 'tesseract-core-simd-lstm.wasm'),
+    'eng.traineddata.gz': join(englishRoot, '4.0.0_best_int', 'eng.traineddata.gz'),
+  } satisfies Record<string, string>
+  app.get('/ocr-assets/:file', (request, response) => {
+    const file = request.params.file
+    if (!Object.hasOwn(localOcrFiles, file)) return response.sendStatus(404)
+    response.sendFile(localOcrFiles[file as keyof typeof localOcrFiles])
+  })
   app.get('/api/health', (_request, response) => {
     response.json({ ok: true, aiConfigured: !!ai })
   })
@@ -55,8 +91,8 @@ export function createApp(apiKey = process.env.GEMINI_API_KEY) {
     if (!ai) return response.status(503).json({ error: 'AI OCR is unavailable' })
     if (!Buffer.isBuffer(request.body)) return response.status(400).json({ error: 'Expected JPEG bytes' })
     try {
-      const crop = await cropForAI(request.body)
-      response.json(await recognize(ai, crop))
+      const { crop, cropTop } = await prepareCrop(request.body)
+      response.json({ ...await recognize(ai, crop), cropTop })
     } catch {
       response.status(502).json({ error: 'Unable to read watermark' })
     }

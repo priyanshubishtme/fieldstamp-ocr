@@ -29,7 +29,7 @@ export function numeric(input: string) {
   return /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(value) ? Number(value) : NaN
 }
 
-function valid(field: Field, value: string) {
+export function valid(field: Field, value: string) {
   if (field === 'note') return true
   if (field === 'date') return !!parseDate(value)
   if (field === 'time') return !!parseTime(value)

@@ -4,12 +4,15 @@ export type FieldMap = Partial<Record<Field, string>>
 export type Action = 'missing-in-excel' | 'matched-unchanged' | 'issue-preserved' | 'update'
 export type Flag = 'DOUBLE_WATERMARK' | 'PHONE_STORAGE' | 'GPS_MISMATCH' | 'OCR_FALLBACK'
 export interface Box { x: number; y: number; width: number; height: number }
-export interface OcrWord { text: string; box: Box; confidence?: number }
+export interface OcrSymbol { text: string; box: Box; confidence?: number }
+export interface OcrWord extends OcrSymbol { symbols?: OcrSymbol[] }
 export interface WatermarkCluster {
   side: 'left' | 'right'
   box: Box
   words: OcrWord[]
   values: FieldMap
+  localValues?: FieldMap
+  localBox?: Box
   exact: boolean
   rawText: string
   locationText?: string
@@ -41,6 +44,7 @@ export interface PhotoRecord {
   after: FieldMap
   actions: Record<Field, Action>
   updatedTags: string[]
+  duplicateAction?: Rule
   engine: string
   error?: string
 }

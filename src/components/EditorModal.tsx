@@ -34,8 +34,9 @@ function Overlay({ box, remove, change }: { box: Box; remove?: boolean; change: 
   </div>
 }
 
-export function EditorModal({ record, close, save }: {
+export function EditorModal({ record, aiConfigured, close, save }: {
   record: PhotoRecord
+  aiConfigured: boolean
   close: () => void
   save: (record: PhotoRecord) => void
 }) {
@@ -73,8 +74,11 @@ export function EditorModal({ record, close, save }: {
     try {
       const bytes = await photoBytes(input.original)
       const clusters = ai ? await aiOCR(bytes, input.clusters) : await localOCR(bytes)
+      if (clusters === input.clusters) return
+      const remove = clusters.length > 1 && clusters.every(cluster =>
+        cluster.words.length && Object.keys(cluster.localValues ?? cluster.values).length)
       setInput({ ...input, clusters, engine: ai ? 'AI OCR' : clusters.some(c => c.words.length) ? 'Local OCR' : 'Pixel fallback' })
-      update({ stamp: undefined, duplicate: undefined, remove: clusters.length > 1 })
+      setSettings(current => ({ ...current, remove: !!current.duplicate || remove }))
     } catch {
       setError('OCR unavailable')
     } finally { setBusy(false) }
@@ -127,10 +131,14 @@ export function EditorModal({ record, close, save }: {
         <div className="rounded-lg bg-blue-50 p-3 text-sm text-blue-900">EXIF tags written · {preview.updatedTags.join(', ') || 'None'}</div>
       </div>
       <aside className="card space-y-3 p-4 text-sm">
-        <div className="grid grid-cols-2 gap-2">
+        <div className={'grid gap-2 ' + (aiConfigured ? 'grid-cols-2' : '')}>
           <button disabled={busy} className="rounded-lg bg-blue-50 p-2 text-primary" onClick={() => scan(false)}>Local OCR</button>
-          <button disabled={busy} className="rounded-lg bg-blue-50 p-2 text-primary" onClick={() => scan(true)}>AI OCR</button>
+          {aiConfigured && <button disabled={busy} className="rounded-lg bg-blue-50 p-2 text-primary" onClick={() => scan(true)}>AI OCR (paid)</button>}
         </div>
+        {!stamp && input.correction && <button className="w-full rounded-md border border-blue-200 p-2 text-primary"
+          onClick={() => { setMode('Side-by-Side'); update({ stamp: { x: 0.04, y: 0.7, width: 0.42, height: 0.24 }, method: 'full redraw' }) }}>
+          Place stamp box
+        </button>}
         {error && <p role="alert" className="text-red-600">{error}</p>}
         <label><input type="checkbox" checked={settings.phone} onChange={e => update({ phone: e.target.checked })} /> Keep Original (Phone Storage)</label>
         <label><input type="checkbox" checked={settings.remove} onChange={e => update({

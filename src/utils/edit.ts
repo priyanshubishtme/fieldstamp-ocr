@@ -1,5 +1,5 @@
 import { fields, type EditSettings, type Field, type PhotoData, type PhotoRecord, type WatermarkCluster } from '../types'
-import { reconcile, changes, applyChanges, numeric } from './reconcile'
+import { reconcile, changes, applyChanges, numeric, norm } from './reconcile'
 import { locateValue } from './tokenLocate'
 import { mutateExif, phoneStorage, readExif } from './exifMutate'
 import { restoreMetadata } from './jpegMeta'
@@ -9,16 +9,21 @@ export function selected(clusters: WatermarkCluster[], settings: EditSettings) {
   const side = settings.rule === 'Remove Left, Keep Right' ? 'right' : 'left'
   const primary = clusters.find(c => c.side === side) ?? clusters[0]
   const second = clusters.find(c => c !== primary)
-  const duplicate = settings.remove && settings.rule !== 'Edit Left Only' ? settings.duplicate ?? second?.box : undefined
-  return { primary, duplicate, stamp: settings.stamp ?? primary?.box }
+  const box = (cluster: WatermarkCluster | undefined) => settings.method === 'surgical' ?
+    cluster?.localBox ?? cluster?.box : cluster?.box
+  const duplicate = settings.remove && settings.rule !== 'Edit Left Only' ? settings.duplicate ?? box(second) : undefined
+  return { primary, duplicate, stamp: settings.stamp ?? box(primary) }
 }
 
 export function prepare(input: Pick<PhotoRecord, 'path' | 'original' | 'clusters' | 'correction' | 'engine'>, settings: EditSettings): PhotoRecord {
   const { primary, stamp } = selected(input.clusters, settings)
-  const before = primary?.values ?? {}
+  const before = settings.method === 'surgical' ? { ...primary?.values, ...primary?.localValues } : primary?.values ?? {}
   const confident = new Set<Field>()
   if (primary && settings.method === 'surgical') {
-    for (const field of fields) if (locateValue(primary.words, field, before[field]!)) confident.add(field)
+    const local = primary.localValues ?? before
+    for (const field of fields) {
+      if (norm(local[field]) === norm(before[field]) && locateValue(primary.words, field, local[field]!)) confident.add(field)
+    }
   }
   const actions = reconcile(before, settings.values, {
     phone: settings.phone, unmatched: !input.correction || !stamp, confident: settings.method === 'surgical' ? confident : undefined,
@@ -34,7 +39,8 @@ export function prepare(input: Pick<PhotoRecord, 'path' | 'original' | 'clusters
     return Number.isFinite(a) && Number.isFinite(b) && a !== b
   })) flags.push('GPS_MISMATCH')
   return { ...input, settings, before, after: { ...before, ...changed }, actions, flags,
-    output: input.original, updatedTags: [], error: !stamp && !settings.phone && input.correction ? 'No watermark detected' : undefined }
+    output: input.original, updatedTags: [], duplicateAction: undefined,
+    error: !stamp && !settings.phone && input.correction ? 'No watermark detected' : undefined }
 }
 
 export function defaults(input: Pick<PhotoRecord, 'path' | 'correction' | 'clusters'> & { original: Uint8Array }): EditSettings {
@@ -65,7 +71,7 @@ export function paint(ctx: CanvasRenderingContext2D, record: PhotoRecord) {
   } else if (primary) {
     for (const field of fields) {
       if (actions[field] !== 'update') continue
-      const box = locateValue(primary.words, field, record.before[field]!)
+      const box = locateValue(primary.words, field, (primary.localValues ?? record.before)[field]!)
       if (box) paintToken(ctx, pixels(box, width, height), after[field]!, settings.scale)
     }
   }
@@ -117,5 +123,6 @@ export async function renderPhoto(input: Pick<PhotoRecord, 'path' | 'original' |
     record.updatedTags = result.updatedTags
     return result.bytes
   })
-  return { ...record, output: output === original ? input.original : output }
+  return { ...record, output: output === original ? input.original : output,
+    duplicateAction: duplicate && output !== original ? settings.rule : undefined }
 }

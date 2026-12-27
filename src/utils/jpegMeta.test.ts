@@ -3,6 +3,14 @@ import assert from 'node:assert/strict'
 import { splitJPEG, isExif, joinJPEG, restoreMetadata } from './jpegMeta'
 import { mutateExif } from './exifMutate'
 
+test('fill bytes survive independently of marker validation', () => {
+  const filled = Uint8Array.of(255,216,255,255,254,0,3,42,255,255,218,0,2,255,217)
+  assert.deepEqual(joinJPEG(splitJPEG(filled)), filled)
+  assert.deepEqual(joinJPEG(splitJPEG(mutateExif(filled, { accuracy: '6' }).bytes).filter(part => !isExif(part))), filled)
+  assert.throws(() => splitJPEG(Uint8Array.of(255,216,255,225,0,8,42)), /segment size/)
+  assert.throws(() => splitJPEG(Uint8Array.of(255,216,255,218,0,8,42)), /segment size/)
+})
+
 function segment(marker: number, text: string) {
   return [255, marker, 0, text.length + 2, ...new TextEncoder().encode(text)]
 }

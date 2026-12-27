@@ -19,6 +19,15 @@ export function Studio() {
   const [log, setLog] = useState<string[]>([])
   const [progress, setProgress] = useState({ done: 0, total: 0 })
   const [busy, setBusy] = useState(false)
+  const [aiConfigured, setAiConfigured] = useState(false)
+  const [aiEnabled, setAiEnabled] = useState(false)
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch('/api/health', { signal: controller.signal }).then(response => response.json())
+      .then(config => { if (!controller.signal.aborted) setAiConfigured(config.aiConfigured === true) })
+      .catch(() => {})
+    return () => controller.abort()
+  }, [])
   const storage = useRef<Awaited<ReturnType<typeof createPhotoStorage>>>()
   useEffect(() => {
     const cleanup = () => { void storage.current?.cleanup() }
@@ -40,9 +49,10 @@ export function Studio() {
     if (!total) throw new Error('No JPEG photos found')
     await storage.current?.cleanup()
     storage.current = total > 500 ? await createPhotoStorage() : undefined
-    const config = await fetch('/api/health').then(r => r.json()).catch(() => ({ aiConfigured: false }))
-    const scan = batchOCR(config.aiConfigured)
+    const useAi = !demo && aiEnabled && aiConfigured
+    const scan = batchOCR(useAi)
     const list: PhotoRecord[] = []
+    let attempts = 0, metered = 0, inputTokens = 0, outputTokens = 0, thoughtTokens = 0
     setSource(file)
     setRows(sheet)
     setRecords([])
@@ -55,8 +65,16 @@ export function Studio() {
       try {
         const settings = { ...defaults(input), ...tools }
         if (!demo && correction && !settings.phone) {
-          Object.assign(input, await scan(original))
-          settings.remove = input.clusters.length > 1
+          const { clusters, engine, aiAttempted, usage } = await scan(original)
+          Object.assign(input, { clusters, engine })
+          settings.remove = clusters.length > 1 && clusters.every(cluster => cluster.words.length && Object.keys(cluster.localValues ?? cluster.values).length)
+          if (aiAttempted) attempts++
+          if (usage) {
+            metered++
+            inputTokens += usage.inputTokens ?? 0
+            outputTokens += usage.outputTokens ?? 0
+            thoughtTokens += usage.thoughtTokens ?? 0
+          }
         }
         record = await renderPhoto(input, settings)
       } catch (error) {
@@ -68,6 +86,10 @@ export function Studio() {
       setProgress({ done: list.length, total })
       write(path + ' · ' + (record.error ?? (record.output === original ? 'Kept original' : 'Edited')))
     })
+    if (useAi) {
+      write('AI OCR: ' + attempts + ' attempts for ' + total + ' photos, usage reported for ' + metered +
+        ' (' + inputTokens + ' input, ' + outputTokens + ' output, ' + thoughtTokens + ' thought tokens)')
+    }
   }
 
   function upload(kind: 'zip' | 'sheet', file: File) {
@@ -114,6 +136,7 @@ export function Studio() {
   }
 
   return <App records={records} rows={rows} progress={progress} busy={busy} log={log}
+    aiConfigured={aiConfigured} aiEnabled={aiEnabled} onAiEnabled={setAiEnabled}
     upload={upload} save={save} onSettings={update}
     template={() => download(new Blob([template().slice()]), 'fieldstamp-template.xlsx')}
     onLoadDemo={() => void run(async () => {

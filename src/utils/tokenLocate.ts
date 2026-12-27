@@ -45,35 +45,64 @@ export function extractValues(text: string): FieldMap {
 
 export function locateValue(words: OcrWord[], field: Field, value: string): Box | undefined {
   if (!value?.trim()) return
-  const hits: { box: Box; labeled: boolean }[] = []
+  const hits: { box?: Box; labeled: boolean }[] = []
+  const target = field === 'note' ? value.trim() : norm(value).replace(/\s*(?:km|ft|m)$/i, '')
+  if (!target || /^(?:ACC|Lat|Long|Elev|Note|GPS|km|ft|m|°):?$/i.test(target)) return
+  const pattern = new RegExp(target.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&').replace(/\s+/g, '\\s+'), 'gi')
   for (const line of wordLines(words)) {
     const text = line.map(word => word.text).join(' ')
-    const label = labels[field].exec(text)
-    const target = field === 'note' ? value.trim() : norm(value).replace(/\s*(?:km|ft|m)$/i, '')
-    if (!target || /^(?:ACC|Lat|Long|Elev|Note|GPS|km|ft|m|°):?$/i.test(target)) return
-    const pattern = new RegExp(target.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&').replace(/\s+/g, '\\s+'), 'gi')
+    const markers = Object.entries(labels).flatMap(([key, label]) =>
+      Array.from(text.matchAll(new RegExp(label.source + '(?=\\s*:)', 'gi')), match => ({ key, start: match.index! })))
+      .sort((a, b) => a.start - b.start)
     for (const match of text.matchAll(pattern)) {
       const start = match.index!
       const end = start + match[0].length
-      if (field !== 'note' && (/[\d.]/.test(text[start - 1] ?? '') || /[\d.]/.test(text[end] ?? ''))) continue
+      if (field === 'note' && (/\w/.test(text[start - 1] ?? '') || /\w/.test(text[end] ?? ''))) continue
+      if (field !== 'note' && (/[\d.+-]/.test(text[start - 1] ?? '') || /[\d.]/.test(text[end] ?? ''))) continue
+      if (field !== 'note' && /[a-z]/i.test(text[end] ?? '')) {
+        const hasUnit = (field === 'accuracy' || field === 'elevation') && /^(?:km|ft|m)\b/i.test(text.slice(end))
+        if (!hasUnit) continue
+      }
       if (/\b(?:ACC|Lat|Long|Elev|Note|GPS)\s*:/i.test(match[0])) continue
+      const marker = markers.findLast(marker => marker.start < start)
+      if (marker && marker.key !== field && !(field === 'time' && marker.key === 'date')) continue
       const boxes: Box[] = []
       let offset = 0
       for (const word of line) {
         const a = Math.max(start - offset, 0)
         const b = Math.min(end - offset, word.text.length)
         if (b > a) {
-          if ((word.confidence ?? 100) < 45) { boxes.length = 0; break }
-          const step = word.box.width / word.text.length
-          boxes.push(a === 0 && b === word.text.length ? word.box :
-            { ...word.box, x: word.box.x + a * step, width: (b - a) * step })
+          const fragment = valueBoxes(word, a, b)
+          if (!fragment) { boxes.length = 0; break }
+          boxes.push(...fragment)
         }
         offset += word.text.length + 1
       }
-      if (boxes.length) hits.push({ box: boxes.length === 1 ? boxes[0] : bounds(boxes), labeled: !!label && label.index! < start })
+      hits.push({ box: boxes.length === 1 ? boxes[0] : boxes.length ? bounds(boxes) : undefined, labeled: marker?.key === field })
     }
   }
   const labeled = hits.filter(hit => hit.labeled)
   const matches = labeled.length ? labeled : hits
   return matches.length === 1 ? matches[0].box : undefined
+}
+
+function valueBoxes(word: OcrWord, start: number, end: number): Box[] | undefined {
+  const reliable = ({ box, confidence }: OcrWord) => (confidence ?? 100) >= 45 &&
+    box.width > 0 && box.height > 0 && [box.x, box.y, box.width, box.height].every(Number.isFinite)
+  if (!reliable(word)) return
+  const symbols = word.symbols
+  const aligned = symbols?.length && symbols.map(symbol => symbol.text).join('') === word.text
+  if (start === 0 && end === word.text.length && !aligned) return [word.box]
+  if (!aligned || !symbols) return
+  let offset = 0
+  const boxes: Box[] = []
+  for (const symbol of symbols) {
+    const next = offset + symbol.text.length
+    if (offset < end && next > start) {
+      if (offset < start || next > end || !reliable(symbol)) return
+      boxes.push(symbol.box)
+    }
+    offset = next
+  }
+  return boxes.length ? boxes : undefined
 }

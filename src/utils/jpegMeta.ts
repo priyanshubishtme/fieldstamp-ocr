@@ -20,12 +20,21 @@ export function splitJPEG(bytes: Uint8Array): Segment[] {
     if (bytes[offset++] !== 255) throw new Error('Invalid JPEG marker')
     while (bytes[offset] === 255) offset++
     const marker = bytes[offset++]
-    if (marker === 218 || marker === 217) {
+    if (marker === 217) {
       segments.push({ marker, bytes: bytes.subarray(start) })
       return segments
     }
+    if (!marker || marker === 216 || (marker >= 208 && marker <= 215)) throw new Error('Invalid JPEG marker')
+    if (marker === 1) {
+      segments.push({ marker, bytes: bytes.subarray(start, offset) })
+      continue
+    }
     const size = bytes[offset] * 256 + bytes[offset + 1]
     if (!(size >= 2) || offset + size > bytes.length) throw new Error('Invalid JPEG segment size')
+    if (marker === 218) {
+      segments.push({ marker, bytes: bytes.subarray(start) })
+      return segments
+    }
     offset += size
     segments.push({ marker, bytes: bytes.subarray(start, offset) })
   }

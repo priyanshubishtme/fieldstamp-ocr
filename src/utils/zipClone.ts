@@ -5,8 +5,10 @@ import type { PhotoData, PhotoRecord } from '../types'
 export const isPhoto = (path: string) => /\.jpe?g$/i.test(path) && !path.startsWith('__MACOSX/')
 
 export async function cloneZip(source: Blob | Uint8Array, edited: Map<string, Uint8Array>, report?: Uint8Array) {
+  const paths = await archivePaths(source instanceof Blob ? source : new Blob([source.slice()]))
+  if (report) checkReportPath(paths)
   const zip = await JSZip.loadAsync(source)
-  if (report && zip.file('flags-report.xlsx')) throw new Error('ZIP already contains flags-report.xlsx')
+  for (const path of paths) if (!zip.files[path]) throw new Error('Unsupported ZIP filename encoding')
   for (const [path, bytes] of edited) {
     if (!zip.file(path)) throw new Error('Missing original entry ' + path)
     zip.file(path, bytes, { createFolders: false })
@@ -15,30 +17,72 @@ export async function cloneZip(source: Blob | Uint8Array, edited: Map<string, Ui
   return zip.generateAsync({ type: 'uint8array', streamFiles: true, compression: 'DEFLATE' })
 }
 
-export async function countPhotos(file: Blob) {
+function checkReportPath(paths: Iterable<string>) {
+  for (const path of paths) {
+    if (/^flags-report\.xlsx(?:\/|$)/i.test(path)) throw new Error('ZIP already contains flags-report.xlsx')
+  }
+}
+
+async function archivePaths(file: Blob) {
   const tail = new DataView(await file.slice(-65557).arrayBuffer())
   for (let i = tail.byteLength - 22; i >= 0; i--) {
     if (tail.getUint32(i, true) !== 0x06054b50 || i + 22 + tail.getUint16(i + 20, true) !== tail.byteLength) continue
-    const size = tail.getUint32(i + 12, true)
-    const offset = tail.getUint32(i + 16, true)
-    if (size === 0xffffffff || offset === 0xffffffff) return 501
-    const dir = new DataView(await file.slice(offset, offset + size).arrayBuffer())
-    let count = 0
-    for (let cursor = 0; cursor < size;) {
-      if (dir.getUint32(cursor, true) !== 0x02014b50) throw new Error('Invalid ZIP directory')
-      const length = dir.getUint16(cursor + 28, true)
-      const name = new TextDecoder().decode(new Uint8Array(dir.buffer, cursor + 46, length))
-      if (isPhoto(name)) count++
-      cursor += 46 + length + dir.getUint16(cursor + 30, true) + dir.getUint16(cursor + 32, true)
+    if (tail.getUint16(i + 4, true) || tail.getUint16(i + 6, true)) throw new Error('Split ZIP archives are unsupported')
+    let size = tail.getUint32(i + 12, true)
+    let offset = tail.getUint32(i + 16, true)
+    let entries = tail.getUint16(i + 10, true)
+    if (size === 0xffffffff || offset === 0xffffffff || entries === 0xffff) {
+      const eocd = file.size - tail.byteLength + i
+      const locator = new DataView(await file.slice(Math.max(0, eocd - 20), eocd).arrayBuffer())
+      if (locator.byteLength !== 20 || locator.getUint32(0, true) !== 0x07064b50 ||
+          locator.getUint32(4, true) !== 0 || locator.getUint32(16, true) !== 1) throw new Error('Invalid ZIP64 locator')
+      const start = Number(locator.getBigUint64(8, true))
+      const end = new DataView(await file.slice(start, start + 56).arrayBuffer())
+      if (end.byteLength !== 56 || end.getUint32(0, true) !== 0x06064b50) throw new Error('Invalid ZIP64 directory')
+      entries = Number(end.getBigUint64(32, true))
+      size = Number(end.getBigUint64(40, true))
+      offset = Number(end.getBigUint64(48, true))
     }
-    return count
+    if (![size, offset, entries].every(Number.isSafeInteger) || offset + size > file.size) throw new Error('Invalid ZIP directory')
+    const dir = new DataView(await file.slice(offset, offset + size).arrayBuffer())
+    const paths = new Set<string>()
+    const canonical = new Map<string, boolean>()
+    const decode = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+    for (let cursor = 0; cursor < size;) {
+      if (cursor + 46 > size || dir.getUint32(cursor, true) !== 0x02014b50) throw new Error('Invalid ZIP directory')
+      const length = dir.getUint16(cursor + 28, true)
+      const next = cursor + 46 + length + dir.getUint16(cursor + 30, true) + dir.getUint16(cursor + 32, true)
+      if (next > size) throw new Error('Invalid ZIP entry length')
+      const path = decode.decode(new Uint8Array(dir.buffer, cursor + 46, length))
+      const folder = path.endsWith('/')
+      const parts = path.replace(/\/$/, '').split('/')
+      const key = parts.join('/').normalize('NFC').toLowerCase()
+      if (/[\\:\x00-\x1f]/.test(path) || parts.some(part => !part || part === '.' || part === '..' || /[. ]$/.test(part)) ||
+          canonical.has(key)) throw new Error('Ambiguous ZIP path: ' + path)
+      paths.add(path)
+      canonical.set(key, folder)
+      cursor = next
+    }
+    for (const key of canonical.keys()) {
+      for (let slash = key.lastIndexOf('/'); slash >= 0; slash = key.lastIndexOf('/', slash - 1)) {
+        if (canonical.get(key.slice(0, slash)) === false) throw new Error('ZIP directory conflicts with a file: ' + key)
+      }
+    }
+    if (paths.size !== entries) throw new Error('ZIP entry count mismatch')
+    return paths
   }
   throw new Error('Missing ZIP directory')
 }
 
-async function streamEntries(file: Blob, visit: (path: string, bytes: Uint8Array) => Promise<void>, include: (path: string) => boolean) {
+export async function countPhotos(file: Blob) {
+  return [...await archivePaths(file)].filter(isPhoto).length
+}
+
+async function streamEntries(file: Blob, paths: Set<string>,
+  visit: (path: string, bytes: Uint8Array) => Promise<void>, include: (path: string) => boolean) {
   const ready: { path: string; bytes: Uint8Array }[] = []
   const unzip = new Unzip(entry => {
+    if (!paths.delete(entry.name)) throw new Error('ZIP local entry disagrees with directory: ' + entry.name)
     if (!include(entry.name)) return
     const chunks: Uint8Array[] = []
     entry.ondata = (error, data, final) => {
@@ -55,32 +99,43 @@ async function streamEntries(file: Blob, visit: (path: string, bytes: Uint8Array
     entry.start()
   })
   unzip.register(UnzipInflate)
-  const reader = file.stream().getReader()
-  try {
-    while (true) {
-      const { value, done } = await reader.read()
-      unzip.push(value ?? new Uint8Array(), done)
-      for (const item of ready) await visit(item.path, item.bytes)
-      ready.length = 0
-      if (done) break
-    }
-  } finally { reader.releaseLock() }
+  const chunkSize = 64 * 1024
+  for (let offset = 0; offset < file.size; offset += chunkSize) {
+    const end = Math.min(file.size, offset + chunkSize)
+    unzip.push(new Uint8Array(await file.slice(offset, end).arrayBuffer()), end === file.size)
+    for (const item of ready) await visit(item.path, item.bytes)
+    ready.length = 0
+  }
+  if (paths.size) throw new Error('Missing ZIP local entries')
 }
 
 export async function readPhotos(file: Blob, count: number, visit: (path: string, bytes: Uint8Array) => Promise<void>) {
-  if (count > 500) return streamEntries(file, visit, isPhoto)
+  const paths = await archivePaths(file)
+  if (count > 500) return streamEntries(file, paths, visit, isPhoto)
   const zip = await JSZip.loadAsync(file)
-  for (const entry of Object.values(zip.files)) {
-    if (isPhoto(entry.name)) await visit(entry.name, await entry.async('uint8array'))
+  for (const path of paths) {
+    const entry = zip.files[path]
+    if (!entry) throw new Error('Unsupported ZIP filename encoding')
+    if (isPhoto(path)) await visit(path, await entry.async('uint8array'))
   }
 }
 
 export async function streamZip(source: Blob, edited: Map<string, PhotoData>, report: Uint8Array,
   write: (chunk: Uint8Array) => Promise<void>) {
+  const paths = await archivePaths(source)
+  checkReportPath(paths)
+  for (const path of edited.keys()) if (!paths.has(path) || path.endsWith('/')) throw new Error('Missing original entry ' + path)
+  if (paths.size >= 65534) throw new Error('Streaming export exceeds the ZIP entry limit')
   let pending = Promise.resolve()
+  let outputSize = 0
   const zip = new Zip((error, data) => {
     if (error) throw error
-    pending = pending.then(() => write(data))
+    outputSize += data.length
+    const size = outputSize
+    pending = pending.then(() => {
+      if (size >= 0xffffffff) throw new Error('Streaming ZIP export exceeds 4 GiB')
+      return write(data)
+    })
   })
   const add = async (path: string, bytes: Uint8Array) => {
     const entry = new ZipPassThrough(path)
@@ -88,8 +143,7 @@ export async function streamZip(source: Blob, edited: Map<string, PhotoData>, re
     entry.push(bytes, true)
     await pending
   }
-  await streamEntries(source, async (path, bytes) => {
-    if (path === 'flags-report.xlsx') throw new Error('ZIP already contains flags-report.xlsx')
+  await streamEntries(source, paths, async (path, bytes) => {
     const replacement = edited.get(path)
     await add(path, replacement instanceof Blob ? new Uint8Array(await replacement.arrayBuffer()) : replacement ?? bytes)
   }, () => true)

@@ -1,3 +1,5 @@
+import type { Box } from '../types'
+
 export function preprocess(source: Uint8ClampedArray, width: number, height: number) {
   const scale = width < 900 ? 2 : 1
   const gray = new Uint8ClampedArray(width * height)
@@ -23,4 +25,16 @@ export function preprocess(source: Uint8ClampedArray, width: number, height: num
     }
   }
   return { data, width: width * scale, height: height * scale, scale, inverted }
+}
+
+export function mapWordBox(
+  { x0, y0, x1, y1 }: { x0: number; y0: number; x1: number; y1: number },
+  crop: { x: number; y: number }, scale: number, fullWidth: number, fullHeight: number,
+): Box {
+  return {
+    x: (crop.x + x0 / scale) / fullWidth,
+    y: (crop.y + y0 / scale) / fullHeight,
+    width: (x1 - x0) / scale / fullWidth,
+    height: (y1 - y0) / scale / fullHeight,
+  }
 }
