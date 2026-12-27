@@ -14,3 +14,11 @@ test('output names, isolated IDs and location', () => {
   assert.equal(match('image_125.jpg', rows), undefined)
   assert.equal(match('B/S/work/photo.jpg', rows), rows[0])
 })
+
+test('nested paths distinguish repeated filenames and compound IDs must be isolated', () => {
+  const data = parseSheet(new TextEncoder().encode('filename,record_id\nNorth/frame.jpg,S-102\nSouth/frame.jpg,S-103'))
+  assert.equal(match('south/frame.jpg', data), data[1])
+  assert.equal(match('frame.jpg', data), undefined)
+  assert.equal(match('IMG_S-102_copy.jpg', data), data[0])
+  assert.equal(match('IMG_S-1020.jpg', data), undefined)
+})
