@@ -40,3 +40,11 @@ test('uncertain duplicates stay ambiguous and unrelated labeled values are exclu
   const note = line(['Note:', 'Farm'], 0.8)
   assert.deepEqual(locateValue(note, 'note', 'Farm'), note[1].box)
 })
+
+test('missing numeric fields cannot borrow a neighboring value and AM/PM stays inside time', () => {
+  assert.deepEqual(extractValues('ACC:  Elev: 34 m'), { elevation: '34' })
+  const words = ['Time:', '9:15', 'PM'].map((text,i) => ({text,box:{x:i/10,y:0.8,width:0.08,height:0.03}}))
+  const time = locateValue(words, 'time', '9:15 PM')!
+  assert.equal(time.x,0.1)
+  assert.ok(Math.abs(time.width - 0.18) < 1e-6)
+})

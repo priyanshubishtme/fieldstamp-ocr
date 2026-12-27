@@ -18,6 +18,7 @@ function darkEdge(
   const band = 3
   const samples = Math.min(31, Math.floor(to - from))
   if (samples < 8) return
+  let edgePeak: number | undefined, strength = 0
   for (let edge = start; direction * (limit - edge) >= band; edge += direction) {
     let consistent = 0
     const differences: number[] = []
@@ -33,8 +34,15 @@ function darkEdge(
       differences.push(delta)
     }
     differences.sort((a, b) => a - b)
-    if (consistent / samples >= 0.78 && differences[Math.floor(samples / 2)] >= 19) return edge
+    const median = differences[Math.floor(samples / 2)]
+    // A three-pixel window crosses the threshold before it reaches the real edge.
+    if (consistent / samples >= 0.78 && median >= 19 && median > strength) {
+      edgePeak = edge
+      strength = median
+    }
+    if (edgePeak !== undefined && Math.abs(edgePeak - edge) >= band) break
   }
+  return edgePeak
 }
 
 export function expandToCard(words: OcrWord[], side: 'left' | 'right', frame?: FramePixels, origin?: CropOrigin): Box {
@@ -55,7 +63,7 @@ export function expandToCard(words: OcrWord[], side: 'left' | 'right', frame?: F
   const half = Math.floor(full.fullWidth / 2)
   const minX = Math.max(0, (side === 'left' ? 0 : half) - full.x)
   const maxX = Math.min(width, (side === 'left' ? half : full.fullWidth) - full.x)
-  const minY = Math.max(0, Math.floor(full.fullHeight * 0.55) - full.y)
+  const minY = Math.max(0, Math.ceil(Math.floor(full.fullHeight * 0.55) - full.y))
   const x0 = Math.floor(box.x * full.fullWidth - full.x + 1e-8)
   const y0 = Math.floor(box.y * full.fullHeight - full.y + 1e-8)
   const x1 = Math.ceil((box.x + box.width) * full.fullWidth - full.x - 1e-8)
@@ -73,7 +81,7 @@ export function expandToCard(words: OcrWord[], side: 'left' | 'right', frame?: F
   const t = darkEdge(row, y0 - 2, -1, Math.max(minY, y0 - vertical), x0, x1)
   if (l === undefined || r === undefined || t === undefined) return fallback
   let b = darkEdge(row, y1 + 2, 1, Math.min(height, y1 + vertical), x0, x1)
-  if (b === undefined && height + full.y === full.fullHeight && height - y1 < vertical) {
+  if (b === undefined && Math.abs(height + full.y - full.fullHeight) < 1e-8 && height - y1 < vertical) {
     // A bottom-aligned card can end at the image edge without a visible transition.
     const darkToBottom = Array.from({ length: 15 }, (_, i) => {
       const px = Math.floor(x0 + (i + 0.5) * (x1 - x0) / 15)

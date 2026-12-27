@@ -31,7 +31,8 @@ export function extractValues(text: string): FieldMap {
       const label = line.match(labels[field])
       if (!label && field !== 'date' && field !== 'time') continue
       const rest = label ? line.slice(label.index! + label[0].length).replace(/^[\s:=]+/, '') : line
-      const value = rest.match(valuePatterns[field])?.[0]
+      const candidate = field === 'note' ? rest : rest.split(/\b(?:acc(?:uracy)?|lat(?:itude)?|long(?:itude)?|elev(?:ation)?|note|altitude|gps|time|date)\s*:/i)[0]
+      const value = candidate.match(valuePatterns[field])?.[0]
       if (value && !values[field]) values[field] = value.trim()
     }
     const gps = line.match(/\bGPS\s*:?\s*([-+]?\d+\.\d+)\s*°?[, ]+\s*([-+]?\d+\.\d+)/i)
@@ -46,7 +47,7 @@ export function extractValues(text: string): FieldMap {
 export function locateValue(words: OcrWord[], field: Field, value: string): Box | undefined {
   if (!value?.trim()) return
   const hits: { box?: Box; labeled: boolean }[] = []
-  const target = field === 'note' ? value.trim() : norm(value).replace(/\s*(?:km|ft|m)$/i, '')
+  const target = field === 'note' ? value.trim() : field === 'time' ? norm(value) : norm(value).replace(/\s*(?:km|ft|m)$/i, '')
   if (!target || /^(?:ACC|Lat|Long|Elev|Note|GPS|km|ft|m|°):?$/i.test(target)) return
   const pattern = new RegExp(target.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&').replace(/\s+/g, '\\s+'), 'gi')
   for (const line of wordLines(words)) {
