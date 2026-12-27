@@ -3,7 +3,7 @@ import * as XLSX from 'xlsx'
 import piexif from 'piexifjs'
 import type { OcrWord, WatermarkCluster } from '../types'
 import { mutateExif, readExif } from '../utils/exifMutate'
-import { replaceExif } from '../utils/jpegMeta'
+import { binary, replaceExif } from '../utils/jpegMeta'
 
 const header = ['record_id', 'block_name', 'site_name', 'activity', 'source_filename', 'new_date', 'new_time',
   'latitude', 'longitude', 'acc', 'elevation', 'watermark_note', 'keep_original', 'notes']
@@ -25,6 +25,64 @@ async function jpeg(canvas: HTMLCanvasElement) {
 }
 
 function landscape(ctx: CanvasRenderingContext2D, index: number) {
+  if (index > 1) {
+    const palette = [
+      ['#74b5f8','#ffe7ae','#839fc6','#507cb0','#326292','#194466','#123550'],
+      ['#f1a78d','#ffe6c7','#c19298','#936c86','#69577b','#3c4163','#2d3655'],
+      ['#69c5d5','#fff4d4','#72a8ae','#4e9493','#347378','#215659','#154747'],
+      ['#82b7ef','#fff3b9','#a1bdbc','#7d9f8b','#527966','#395746','#233c36'],
+      ['#838bdc','#ffc8a5','#9a89bc','#7474a5','#555986','#333c6d','#252b54'],
+    ][index-2]
+    const sky = ctx.createLinearGradient(0,0,0,590)
+    sky.addColorStop(0,palette[0])
+    sky.addColorStop(1,palette[1])
+    ctx.fillStyle = sky
+    ctx.fillRect(0,0,1600,1200)
+    ctx.fillStyle = '#fff3bc'
+    ctx.beginPath()
+    ctx.arc(index % 2 ? 1140 : 380,230,95,0,Math.PI*2)
+    ctx.fill()
+    let seed = index * 51
+    const rand = () => (seed = seed * 16807 % 2147483647) / 2147483647
+    for (let layer = 0; layer < 4; layer++) {
+      ctx.fillStyle = palette[layer+2]
+      ctx.beginPath()
+      ctx.moveTo(0,1200)
+      const phase = rand()*6
+      const ridge = (x:number) => 330+layer*118 + Math.sin(phase+x/187)*74 + Math.cos(phase+x/80)*34 + Math.sin(x/31)*11
+      for (let x=0; x<=1600; x+=5) ctx.lineTo(x,ridge(x)+rand()*11)
+      ctx.lineTo(1600,1200)
+      ctx.fill()
+      if (layer < 2) continue
+      for (let x=0; x<=1600; x+=6) {
+        const h = (layer===3 ? 150 : 55) * rand() + 15
+        const y = ridge(x)+18
+        ctx.beginPath()
+        for (let j=0; j<4; j++) {
+          const w = h*(0.09+j*0.035)
+          const tip = y-h+j*h*0.22
+          ctx.moveTo(x,tip)
+          ctx.lineTo(x+w,tip+0.44*h)
+          ctx.lineTo(x-w,tip+0.44*h)
+        }
+        ctx.fill()
+      }
+    }
+    const ground = ctx.createLinearGradient(0,750,0,1200)
+    ground.addColorStop(0,palette[5])
+    ground.addColorStop(1,palette[6])
+    ctx.fillStyle = ground
+    ctx.fillRect(0,750,1600,450)
+    ctx.fillStyle = palette[3]
+    ctx.beginPath()
+    ctx.moveTo(800,750)
+    ctx.bezierCurveTo(920,810,670,945,712,1200)
+    ctx.lineTo(850,1200)
+    ctx.bezierCurveTo(730,945,940,810,807,750)
+    ctx.fill()
+    return
+  }
+  // Keep the precision fixture low-frequency outside the text to stabilize JPEG round trips.
   const sky = ctx.createLinearGradient(0, 0, 0, 880)
   sky.addColorStop(0, '#89bfdc')
   sky.addColorStop(1, '#f5e5c3')
@@ -79,7 +137,8 @@ export async function generateBatch() {
     const ctx = canvas.getContext('2d')!
     landscape(ctx, index)
     const exif = piexif.dump({ '0th': { 271: 'FieldStamp', 272: 'Survey camera' } })
-    const base = replaceExif(await jpeg(canvas), exif)
+    const seeded = piexif.insert(exif, binary(await jpeg(canvas)))
+    const base = Uint8Array.from(seeded, c => c.charCodeAt(0))
     const initial = mutateExif(base, before).bytes
     const image = await createImageBitmap(new Blob([initial.slice()], { type: 'image/jpeg' }))
     ctx.drawImage(image, 0, 0)

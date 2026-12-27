@@ -9,7 +9,7 @@ const header = ['Record ID', 'Block', 'Site', 'Activity', 'Original Filename', '
 export function flagsReport(records: PhotoRecord[]): Uint8Array {
   const book = XLSX.utils.book_new()
   const groups = [
-    ['Flags Report', records.filter(r => r.flags.length || r.error)],
+    ['Flags Report', records.filter(r => r.flags.length || r.error || Object.values(r.actions).includes('issue-preserved'))],
     ['Double Watermarks', records.filter(r => r.flags.includes('DOUBLE_WATERMARK'))],
     ['All Processed', records],
   ] as const

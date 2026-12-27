@@ -54,6 +54,20 @@ try {
         const i = (y * before.width + x) * 4
         if ([0,1,2].some(c=>Math.abs(before.data[i+c]-after.data[i+c])>5)) notePixelsChangedOver5++
       }
+      const erased = pixels(input.clusters[0].box, before.width, before.height)
+      let maxBorderJump = 0
+      for (let y=erased.y; y<erased.y+erased.height; y++) for (const x of [erased.x, erased.x+erased.width-1]) {
+        const offset = (y*before.width + x)*4
+        for(let c=0;c<3;c++) maxBorderJump = Math.max(maxBorderJump,
+          Math.abs(after.data[offset+c]-after.data[offset+c+(x===erased.x?-4:4)]))
+      }
+      for (let x=erased.x; x<erased.x+erased.width; x++) for (const y of [erased.y, erased.y+erased.height-1]) {
+        const offset = (y*before.width + x)*4
+        for(let c=0;c<3;c++) maxBorderJump = Math.max(maxBorderJump,
+          Math.abs(after.data[offset+c]-after.data[offset+c+(y===erased.y?-4:4)*before.width]))
+      }
+      log({maxBorderJump})
+      check(maxBorderJump <= 10, 'Visible border around removed stamp')
       log({photo:2, notePixelsChangedOver5, note:record.after.note, duplicate:record.duplicateAction})
       check(record.after.note === 'North ridge' && record.duplicateAction && !notePixelsChangedOver5, 'Photo 2 retention failed')
     }
