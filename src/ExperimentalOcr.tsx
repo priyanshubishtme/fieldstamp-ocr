@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { parseClusters } from './worker/ocrResponse'
 
-type Mode = 'api' | 'gpu'
+type Mode = 'api' | 'gpu' | 'cpu'
+const providerNames = { api: 'API', gpu: 'GPU (vLLM)', cpu: 'Server CPU' }
 type Result = { provider: Mode; fallback?: string; clusters: ReturnType<typeof parseClusters>; elapsed: number }
 
 export function ExperimentalOcr() {
@@ -72,6 +73,10 @@ export function ExperimentalOcr() {
             <input type="radio" name="mode" value="gpu" checked={mode === 'gpu'} onChange={() => { setMode('gpu'); setResult(undefined) }} />
             GPU (vLLM) <span className="ml-auto text-xs text-slate-500">{config ? (config.gpuConfigured ? 'Ready' : 'Unconfigured') : 'Checking'}</span>
           </label>
+          <label className="flex items-center gap-2 rounded-lg border border-slate-200 p-3">
+            <input type="radio" name="mode" value="cpu" checked={mode === 'cpu'} onChange={() => { setMode('cpu'); setResult(undefined) }} />
+            Server CPU (Tesseract)
+          </label>
         </fieldset>
         {mode === 'gpu' && <p className="text-sm text-slate-600">If GPU OCR is unavailable or fails, the request falls back to the API.</p>}
         <label className="space-y-2">JPEG photo
@@ -92,7 +97,7 @@ export function ExperimentalOcr() {
         <h2 className="font-semibold">OCR result</h2>
         {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
         {result && <>
-          <p className="text-sm font-medium">{result.provider === 'gpu' ? 'GPU (vLLM)' : 'API'} · {result.elapsed} ms</p>
+          <p className="text-sm font-medium">{providerNames[result.provider]} · {result.elapsed} ms</p>
           {result.fallback && <p className="text-sm text-slate-600">
             {result.fallback === 'gpu-unconfigured' ? 'GPU is unconfigured. Used the API.' : 'GPU OCR failed. Used the API.'}
           </p>}

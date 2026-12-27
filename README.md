@@ -17,3 +17,5 @@ Open `/experimental` to upload one JPEG and compare API and GPU OCR. API is sele
 Set `VLLM_BASE_URL` to an OpenAI-compatible base URL ending in `/v1`, and set `VLLM_MODEL` to the model ID served there. `VLLM_API_KEY` is optional. `VLLM_TIMEOUT_MS` defaults to 8000. Set `GEMINI_API_KEY` to enable the real API path and fallback. These settings stay on the server.
 
 Run `npm run dev:ocr-mock` and open [the mock experiment](http://127.0.0.1:5175/experimental) to exercise both modes using fixtures. Start with `OCR_MOCK_GPU_FAIL=1` to exercise fallback. Mock mode supplies both providers locally and ignores real provider credentials.
+
+Server CPU mode runs Tesseract on the server’s cropped band with two reusable workers. It uses the bundled English model. Run `npm run benchmark:ocr-cpu -- 32` for a loopback check with synthetic, two-watermark JPEGs. It measures cold startup, request handling, crop and OCR. The 2,000 photos/hour target is about 1.8 seconds per photo at sustained throughput. Measure real batches separately to include upload, editing and ZIP export.

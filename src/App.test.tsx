@@ -25,5 +25,6 @@ test('the workspace links to the experiment and the experiment defaults to API m
   const html = renderToStaticMarkup(<ExperimentalOcr />)
   assert.match(html, /checked=""[^>]*value="api"/)
   assert.match(html, /name="mode" value="gpu"/)
+  assert.match(html, /name="mode" value="cpu"/)
   assert.match(html, /href="\/">Back to Batch Studio/)
 })

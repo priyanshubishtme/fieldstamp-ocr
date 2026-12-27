@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path'
 import { fields } from '../src/types'
 import { parseClusters } from '../src/worker/ocrResponse'
 import { readVllmConfig, recognizeWithVllm, type VllmConfig } from './vllm'
+import { CpuOcrBusy, createCpuOcr } from './cpuOcr'
 
 const require = createRequire(import.meta.url)
 const tesseractRoot = dirname(require.resolve('tesseract.js/package.json'))
@@ -72,6 +73,8 @@ async function recognize(provider: OcrProvider, crop: Buffer) {
 
 export function createApp(apiKey = process.env.GEMINI_API_KEY, provider?: OcrProvider, gpu?: VllmConfig) {
   const app = express()
+  const cpu = createCpuOcr(englishRoot)
+  app.locals.closeCpuOcr = cpu.close
   const ai = provider ?? (apiKey ? new GoogleGenAI({ apiKey }).interactions : undefined)
   const localOcrFiles = {
     'worker.min.js': join(tesseractRoot, 'dist', 'worker.min.js'),
@@ -104,8 +107,8 @@ export function createApp(apiKey = process.env.GEMINI_API_KEY, provider?: OcrPro
   })
   app.post('/api/experimental/ocr', express.raw({ type: 'image/jpeg', limit: '32mb' }), async (request, response) => {
     const mode = request.query.mode ?? 'api'
-    if (mode !== 'api' && mode !== 'gpu') return response.status(400).json({ error: 'Choose API or GPU mode' })
-    if (!ai && (mode === 'api' || !gpu)) return response.status(503).json({ error: 'No OCR provider configured for this mode' })
+    if (mode !== 'api' && mode !== 'gpu' && mode !== 'cpu') return response.status(400).json({ error: 'Choose API, GPU or server CPU mode' })
+    if (mode !== 'cpu' && !ai && (mode === 'api' || !gpu)) return response.status(503).json({ error: 'No OCR provider configured for this mode' })
     if (!Buffer.isBuffer(request.body)) return response.status(400).json({ error: 'Expected JPEG bytes' })
     let band: Awaited<ReturnType<typeof prepareCrop>>
     try {
@@ -114,6 +117,15 @@ export function createApp(apiKey = process.env.GEMINI_API_KEY, provider?: OcrPro
       return response.status(400).json({ error: 'Unable to decode JPEG' })
     }
     const { crop, cropTop } = band
+    if (mode === 'cpu') {
+      try {
+        const clusters = parseClusters({ clusters: await cpu.recognize(crop) })
+        return response.json({ clusters, cropTop, provider: 'cpu' })
+      } catch (error) {
+        if (error instanceof CpuOcrBusy) return response.status(503).json({ error: error.message })
+        return response.status(502).json({ error: 'Server CPU OCR failed' })
+      }
+    }
     let fallback: 'gpu-unconfigured' | 'gpu-failed' | undefined
     if (mode === 'gpu') {
       fallback = 'gpu-unconfigured'
@@ -144,7 +156,8 @@ export async function serveStudio(app: ReturnType<typeof createApp>, port: numbe
     const vite = await createServer({ server: { middlewareMode: true }, appType: 'spa' })
     app.use(vite.middlewares)
   }
-  app.listen(port, '127.0.0.1', () => console.log('FieldStamp on http://127.0.0.1:' + port))
+  const server = app.listen(port, '127.0.0.1', () => console.log('FieldStamp on http://127.0.0.1:' + port))
+  server.once('close', () => { void app.locals.closeCpuOcr() })
 }
 
 if (process.argv[1]?.endsWith('server/index.ts') || process.argv[1]?.endsWith('server\\index.ts')) {

@@ -85,6 +85,25 @@ test('only bottom 45 percent reaches resized JPEG', async () => {
   assert.equal((await crop.raw().toBuffer())[0], 255)
 })
 
+test('server CPU mode recognizes a watermark without a Gemini key or GPU', async t => {
+  const app = createApp('')
+  t.after(() => app.locals.closeCpuOcr())
+  const url = await serve(app, cleanup => t.after(cleanup))
+  const image = '<svg xmlns="http://www.w3.org/2000/svg" width="768" height="500">' +
+    '<rect width="768" height="500" fill="white"/>' +
+    '<rect x="14" y="320" width="345" height="140" fill="#222"/>' +
+    '<text x="35" y="390" fill="white" font-family="Arial" font-size="40">ACC: 5.089 m</text></svg>'
+  const body = new Uint8Array(await sharp(Buffer.from(image)).jpeg().toBuffer())
+  const result = await fetch(url + '/api/experimental/ocr?mode=cpu', {
+    method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body,
+  })
+  assert.equal(result.status, 200)
+  const { provider, cropTop, clusters } = await result.json()
+  assert.equal(provider, 'cpu')
+  assert.equal(cropTop, 0.55)
+  assert.equal(clusters[0]?.accuracy, '5.089')
+})
+
 test('experimental OCR uses API by default and falls back from a loopback vLLM mock', async t => {
   const cluster = { ...Object.fromEntries(fields.map(field => [field, ''])), accuracy: '5.089',
     side: 'left', box_2d: [0.1, 0.1, 0.8, 0.4], locationText: '', rawText: 'ACC:5.089m',
