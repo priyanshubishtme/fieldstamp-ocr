@@ -1,9 +1,9 @@
 import { fields, type EditSettings, type Field, type PhotoData, type PhotoRecord, type WatermarkCluster } from '../types'
 import { reconcile, changes, applyChanges, numeric, norm } from './reconcile'
-import { locateValue } from './tokenLocate'
+import { extractValues, locateValue } from './tokenLocate'
 import { mutateExif, phoneStorage, readExif } from './exifMutate'
 import { restoreMetadata } from './jpegMeta'
-import { erase, paintCard, paintToken, pixels } from './paint'
+import { erasePatch, paintCard, paintToken, pixels } from './paint'
 
 export function selected(clusters: WatermarkCluster[], settings: EditSettings) {
   const side = settings.rule === 'Remove Left, Keep Right' ? 'right' : 'left'
@@ -17,6 +17,12 @@ export function selected(clusters: WatermarkCluster[], settings: EditSettings) {
 
 export function prepare(input: Pick<PhotoRecord, 'path' | 'original' | 'clusters' | 'correction' | 'engine'>, settings: EditSettings): PhotoRecord {
   const { primary, stamp } = selected(input.clusters, settings)
+  const needsReview = input.engine === 'AI OCR' && settings.method === 'full redraw' && !settings.phone && !!input.correction && !settings.stamp &&
+    input.clusters.some(cluster => {
+      const reported = extractValues(cluster.rawText)
+      return !Object.keys(cluster.values).length || !cluster.rawText.trim() ||
+        fields.some(field => reported[field] && norm(reported[field]) !== norm(cluster.values[field]))
+    })
   const before = settings.method === 'surgical' ? { ...primary?.values, ...primary?.localValues } : primary?.values ?? {}
   const confident = new Set<Field>()
   if (primary && settings.method === 'surgical') {
@@ -26,7 +32,7 @@ export function prepare(input: Pick<PhotoRecord, 'path' | 'original' | 'clusters
     }
   }
   const actions = reconcile(before, settings.values, {
-    phone: settings.phone, unmatched: !input.correction || !stamp, confident: settings.method === 'surgical' ? confident : undefined,
+    phone: settings.phone, unmatched: !input.correction || !stamp || needsReview, confident: settings.method === 'surgical' ? confident : undefined,
   })
   const changed = changes(actions, settings.values)
   const flags: PhotoRecord['flags'] = []
@@ -40,7 +46,7 @@ export function prepare(input: Pick<PhotoRecord, 'path' | 'original' | 'clusters
   })) flags.push('GPS_MISMATCH')
   return { ...input, settings, before, after: { ...before, ...changed }, actions, flags,
     output: input.original, updatedTags: [], duplicateAction: undefined,
-    error: !stamp && !settings.phone && input.correction ? 'No watermark detected' : undefined }
+    error: needsReview ? 'AI OCR values need review' : !stamp && !settings.phone && input.correction ? 'No watermark detected' : undefined }
 }
 
 export function defaults(input: Pick<PhotoRecord, 'path' | 'correction' | 'clusters'> & { original: Uint8Array }): EditSettings {
@@ -54,16 +60,11 @@ export function paint(ctx: CanvasRenderingContext2D, record: PhotoRecord) {
   const { primary, stamp, duplicate } = selected(clusters, settings)
   if (settings.phone || !record.correction || !stamp) return
   const { width, height } = ctx.canvas
-  if (duplicate) {
-    const image = ctx.getImageData(0, 0, width, height)
-    erase(image, pixels(duplicate, width, height), true)
-    ctx.putImageData(image, 0, 0)
-  }
+  if (duplicate) erasePatch(ctx, pixels(duplicate, width, height))
   if (settings.method === 'full redraw') {
+    if (settings.style !== 'clean-only' && !fields.some(field => actions[field] === 'update')) return
     if (primary && settings.stamp) {
-      const image = ctx.getImageData(0, 0, width, height)
-      erase(image, pixels(primary.box, width, height), true)
-      ctx.putImageData(image, 0, 0)
+      erasePatch(ctx, pixels(primary.box, width, height))
     }
     paintCard(ctx, pixels(stamp, width, height), after, primary ?? {
       box: stamp, side: 'left', rawText: '', words: [], values: {}, exact: false,
@@ -102,7 +103,7 @@ export async function renderPhoto(input: Pick<PhotoRecord, 'path' | 'original' |
   const record = prepare(input, settings)
   const { duplicate, stamp } = selected(input.clusters, settings)
   const changed = changes(record.actions, settings.values)
-  const allowed = !settings.phone && !!record.correction && !!stamp
+  const allowed = !settings.phone && !!record.correction && !!stamp && !record.error
   const redraw = settings.method === 'full redraw' && settings.style === 'clean-only'
   if (!allowed || (!duplicate && !redraw && !Object.keys(changed).length)) return record
   const original = await photoBytes(input.original)

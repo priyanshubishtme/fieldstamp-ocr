@@ -26,7 +26,7 @@ function average(colors: RGB[]): RGB {
   return sum
 }
 
-export function sample(image: Pixels, box: Box) {
+export function sample(image: Pixels, box: Box, stride = 1) {
   const { x, y, width, height } = box
   const upper: RGB[] = [], lower: RGB[] = []
   for (let i = x; i < x + width; i++) {
@@ -37,10 +37,13 @@ export function sample(image: Pixels, box: Box) {
   const background = mix(top, bottom, 0.5)
   const distance = (c: RGB) => c.reduce((sum, v, i) => sum + (v - background[i]) ** 2, 0)
   const variance = [...upper, ...lower].reduce((sum, c) => sum + distance(c), 0) / Math.max(1, width * 6)
-  const colors: RGB[] = []
-  for (let j = y; j < y + height; j++) for (let i = x; i < x + width; i++) colors.push(rgb(image, i, j))
-  colors.sort((a, b) => distance(b) - distance(a))
-  const foreground = average(colors.slice(0, Math.ceil(colors.length * 0.18)))
+  const colors: { color: RGB; contrast: number }[] = []
+  for (let j = y; j < y + height; j += stride) for (let i = x; i < x + width; i += stride) {
+    const color = rgb(image, i, j)
+    colors.push({ color, contrast: distance(color) })
+  }
+  colors.sort((a, b) => b.contrast - a.contrast)
+  const foreground = average(colors.slice(0, Math.ceil(colors.length * 0.18)).map(pixel => pixel.color))
   return { top, bottom, background, foreground, variance }
 }
 
@@ -68,12 +71,28 @@ export function erase(image: Pixels, box: Box, duplicate: boolean, colors?: Retu
 
 const css = (rgb: RGB) => 'rgb(' + rgb.map(Math.round).join(',') + ')'
 
+function readPatch(ctx: CanvasRenderingContext2D, box: Box) {
+  const x = Math.max(0, box.x - 1), y = Math.max(0, box.y - 1)
+  const right = Math.min(ctx.canvas.width, box.x + box.width + 1)
+  const bottom = Math.min(ctx.canvas.height, box.y + box.height + 1)
+  const image = ctx.getImageData(x, y, right - x, bottom - y)
+  const local = { ...box, x: box.x - x, y: box.y - y }
+  return { image, local, write: () => ctx.putImageData(image, x, y, local.x, local.y, local.width, local.height) }
+}
+
+export function erasePatch(ctx: CanvasRenderingContext2D, box: Box) {
+  if (box.width < 1 || box.height < 1) return
+  const patch = readPatch(ctx, box)
+  erase(patch.image, patch.local, true)
+  patch.write()
+}
+
 export function paintToken(ctx: CanvasRenderingContext2D, box: Box, value: string, scale: number) {
   if (box.width < 1 || box.height < 1) return
-  const image = ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height)
-  const colors = sample(image, box)
-  erase(image, box, false, colors)
-  ctx.putImageData(image, 0, 0, box.x, box.y, box.width, box.height)
+  const patch = readPatch(ctx, box)
+  const colors = sample(patch.image, patch.local)
+  erase(patch.image, patch.local, false, colors)
+  patch.write()
   ctx.save()
   ctx.beginPath()
   ctx.rect(box.x, box.y, box.width, box.height)
@@ -102,10 +121,11 @@ export function stampLines(values: FieldMap, rawText: string, label: string) {
 }
 
 export function paintCard(ctx: CanvasRenderingContext2D, box: Box, values: FieldMap, cluster: WatermarkCluster, settings: EditSettings) {
-  const image = ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height)
-  const colors = sample(image, box)
-  erase(image, box, true)
-  ctx.putImageData(image, 0, 0, box.x, box.y, box.width, box.height)
+  if (box.width < 1 || box.height < 1) return
+  const patch = readPatch(ctx, box)
+  const colors = sample(patch.image, patch.local, Math.max(1, Math.ceil(Math.sqrt(box.width * box.height / 12000))))
+  erase(patch.image, patch.local, true)
+  patch.write()
   if (settings.style === 'clean-only') return
   const style = settings.style === 'auto' ? cluster.backgroundStyle ?? (colors.variance < 90 ? 'semi-transparent' : 'transparent') : settings.style
   ctx.save()

@@ -4,6 +4,25 @@ import { defaults, prepare, renderPhoto } from './edit'
 import { parseSheet } from './xlsxParse'
 import type { WatermarkCluster } from '../types'
 
+test('AI redraw preserves the original if reported text disagrees with structured values', async () => {
+  const original = Uint8Array.of(255, 216, 255, 217)
+  const correction = parseSheet(new TextEncoder().encode('filename,acc\na.jpg,6.0000'))[0]
+  const cluster: WatermarkCluster = {
+    side: 'left', exact: false, words: [], rawText: 'ACC: 5.089 m', values: { accuracy: '8.089' },
+    box: { x: 0, y: 0.7, width: 0.4, height: 0.3 },
+  }
+  const input = { path: 'a.jpg', original, clusters: [cluster], correction, engine: 'AI OCR' }
+  const record = await renderPhoto(input, { ...defaults(input), method: 'full redraw' })
+  assert.equal(record.output, original)
+  assert.equal(record.actions.accuracy, 'issue-preserved')
+  assert.match(record.error!, /need review/)
+  const right: WatermarkCluster = { ...cluster, side: 'right', values: { accuracy: '5.089' } }
+  const double = { ...input, clusters: [cluster, right] }
+  const protectedPhoto = await renderPhoto(double, { ...defaults(double), method: 'full redraw' })
+  assert.equal(protectedPhoto.output, original)
+  assert.equal(protectedPhoto.duplicateAction, undefined)
+})
+
 test('phone and fully matched photos bypass canvas and preserve bytes', async () => {
   const original = Uint8Array.of(255, 216, 255, 217)
   const correction = parseSheet(new TextEncoder().encode('filename,acc\na.jpg,6.0'))[0]
