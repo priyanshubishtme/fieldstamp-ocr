@@ -1,3 +1,4 @@
+import { Boxes, MapPin, Activity, Copy, ScanLine, PencilRuler } from 'lucide-react'
 import type { EditSettings, PhotoRecord, Rule } from '../types'
 
 export const rules: Rule[] = ['Remove Left, Keep Right', 'Keep Left, Remove Right', 'Edit Left Only']
@@ -24,28 +25,32 @@ export function Filters({ records, selection, onSelect, settings, onSettings, di
     if (key === 'block') scope.block = ''
     return [...new Set(filtered(records, scope).map(r => r.correction?.[key]).filter(Boolean))].sort()
   }
-  return <fieldset disabled={disabled} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-    {(['block', 'site', 'activity'] as const).map(key => <label key={key}>
-      {key === 'activity' ? 'Activity (optional)' : key === 'site' ? 'Site' : 'Block'}
-      <select value={selection[key]} onChange={event => {
-        const next = { ...selection, [key]: event.target.value }
-        if (key !== 'activity') next.activity = ''
-        if (key === 'block') next.site = ''
-        onSelect(next)
-      }}>
-        <option value="">All</option>
-        {options(key).map(value => <option key={value}>{value}</option>)}
-      </select>
-    </label>)}
+  return <fieldset disabled={disabled} className="card tools">
+    {(['block', 'site', 'activity'] as const).map(key => {
+      const Icon = {block:Boxes, site:MapPin, activity:Activity}[key]
+      return <label key={key}>
+        <span>{key}{key === 'activity' && <em> (optional)</em>}</span>
+        <div className="select"><Icon/><select value={selection[key]} onChange={event => {
+          const next = { ...selection, [key]: event.target.value }
+          if (key !== 'activity') next.activity = ''
+          if (key === 'block') next.site = ''
+          onSelect(next)
+        }}>
+          <option value="">All {key === 'activity' ? 'activities' : key+'s'}</option>
+          {options(key).map(value => <option key={value}>{value}</option>)}
+        </select></div>
+      </label>
+    })}
     <label>Double Watermark Rule
-      <select value={settings.rule} onChange={e => onSettings({ ...settings, rule: e.target.value as Rule })}>
+      <div className="select"><Copy/><select value={settings.rule} onChange={e => onSettings({ ...settings, rule: e.target.value as Rule })}>
         {rules.map(rule => <option key={rule}>{rule}</option>)}
-      </select>
+      </select></div>
     </label>
-    <label>Edit Method
-      <select value={settings.method} onChange={e => onSettings({ ...settings, method: e.target.value as EditSettings['method'] })}>
-        {methods.map(method => <option key={method}>{method}</option>)}
-      </select>
-    </label>
+    <div role="group" aria-label="Edit Method">Edit Method
+      <div className="segments">{methods.map(method => <button key={method} aria-pressed={settings.method === method}
+        onClick={() => {if(method !== settings.method) onSettings({...settings,method})}}>
+        {method === 'surgical' ? <><ScanLine/>Surgical</> : <><PencilRuler/>Full redraw</>}
+      </button>)}</div>
+    </div>
   </fieldset>
 }

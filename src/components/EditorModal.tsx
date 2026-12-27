@@ -68,37 +68,40 @@ export function EditorModal({ record, aiConfigured, close, save }: {
     return () => { active = false; clearTimeout(timer) }
   }, [input, settings])
 
-  async function scan(ai: boolean) {
+  async function scan(source: 'local' | 'ai') {
     setBusy(true)
     setError('')
     try {
       const bytes = await photoBytes(input.original)
-      const clusters = ai ? await aiOCR(bytes, input.clusters) : await localOCR(bytes)
+      const clusters = source === 'ai' ? await aiOCR(bytes, input.clusters) :
+        await localOCR(bytes)
       if (clusters === input.clusters) return
       const remove = clusters.length > 1 && clusters.every(cluster =>
         cluster.words.length && Object.keys(cluster.localValues ?? cluster.values).length)
-      setInput({ ...input, clusters, engine: ai ? 'AI OCR' : clusters.some(c => c.words.length) ? 'Local OCR' : 'Pixel fallback' })
+      const engine = source === 'ai' ? 'AI OCR' :
+        clusters.some(c => c.words.length) ? 'Local OCR' : 'Pixel fallback'
+      setInput({ ...input, clusters, engine })
       setSettings(current => ({ ...current, remove: !!current.duplicate || remove }))
-    } catch {
-      setError('OCR unavailable')
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'OCR unavailable')
     } finally { setBusy(false) }
   }
   const paired = mode === 'Side-by-Side'
   const slider = mode === 'Split Slider'
-  return <dialog ref={dialog} onCancel={close} className="m-auto max-h-[96vh] w-[96vw] max-w-[1500px] rounded-xl bg-slate-50 backdrop:bg-slate-900/50">
+  return <dialog aria-label="Edit and compare" ref={dialog} onCancel={close} className="m-auto max-h-[96vh] w-[96vw] max-w-[1500px] rounded-xl bg-slate-50 backdrop:bg-slate-900/50">
     <div className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-slate-200 bg-white p-4">
       <b className="truncate">{record.path}</b>
       <div className="flex gap-3 text-sm">
         <button onClick={close}>Cancel</button>
         <button disabled={busy || preview.settings !== settings || preview.clusters !== input.clusters}
-          onClick={() => save(preview)} className="rounded-lg bg-primary px-4 py-2 text-white disabled:opacity-50">Save</button>
+          onClick={() => save(preview)} className="btn primary">Save</button>
       </div>
     </div>
     <div className="grid gap-5 p-4 lg:grid-cols-[minmax(0,1fr)_310px]">
       <div className="min-w-0 space-y-4">
-        <div className="flex flex-wrap gap-2">
+        <div className="segments w-full max-w-sm">
           {modes.map(item => <button key={item} onClick={() => setMode(item)} aria-pressed={item === mode}
-            className="rounded-md bg-white px-3 py-2 text-sm aria-pressed:bg-blue-100 aria-pressed:text-primary">{item}</button>)}
+            >{item}</button>)}
         </div>
         <div className={'grid gap-3 ' + (paired ? 'grid-cols-2' : '')}>
           {paired && <div>
@@ -113,33 +116,35 @@ export function EditorModal({ record, aiConfigured, close, save }: {
             <div className="mb-2 truncate text-sm font-semibold">{slider ? 'Before / After' : 'After'}</div>
             <div className="relative">
               <img src={after || undefined} alt="After" className="w-full rounded-md" />
+              {slider && <span className="absolute inset-y-0 z-10 w-0.5 bg-white shadow" style={{left:split+'%'}}/>}
               {slider && <img src={before || undefined} alt="Before" className="absolute inset-0 w-full rounded-md"
                 style={{ clipPath: 'inset(0 ' + (100 - split) + '% 0 0)' }} />}
             </div>
             {slider && <input aria-label="Split Slider" className="w-full" type="range" value={split} onChange={e => setSplit(+e.target.value)} />}
           </div>
         </div>
+        <div className="rounded-lg bg-blue-50 p-3 text-xs text-blue-900">EXIF tags written · {preview.updatedTags.join(', ') || 'None'}</div>
         <div className="card overflow-x-auto p-4">
           <table className="w-full text-left text-sm">
             <thead><tr><th>Field</th><th>Original</th><th>Excel</th><th>Action</th></tr></thead>
             <tbody>{fields.map(key => <tr key={key}>
               <td className="capitalize">{key}</td><td className="measurement">{draft.before[key] || '—'}</td>
-              <td className="measurement">{input.correction?.values[key] || '—'}</td><td>{labels[draft.actions[key]]}</td>
+              <td className="measurement">{input.correction?.values[key] || '—'}</td><td className={draft.actions[key] === "update" ? "text-primary font-semibold" : "text-slate-500"}>{labels[draft.actions[key]]}</td>
             </tr>)}</tbody>
           </table>
         </div>
-        <div className="rounded-lg bg-blue-50 p-3 text-sm text-blue-900">EXIF tags written · {preview.updatedTags.join(', ') || 'None'}</div>
       </div>
       <aside className="card space-y-3 p-4 text-sm">
-        <div className={'grid gap-2 ' + (aiConfigured ? 'grid-cols-2' : '')}>
-          <button disabled={busy} className="rounded-lg bg-blue-50 p-2 text-primary" onClick={() => scan(false)}>Local OCR</button>
-          {aiConfigured && <button disabled={busy} className="rounded-lg bg-blue-50 p-2 text-primary" onClick={() => scan(true)}>AI OCR (paid)</button>}
+        <h2 className="text-base">Watermark settings</h2>
+        <div className="grid grid-cols-2 gap-2">
+          <button className="btn" disabled={busy} onClick={() => scan("local")}>Local OCR</button>
+          <button className="btn" disabled={busy || !aiConfigured} title={aiConfigured ? "Uses Gemini" : "Set GEMINI_API_KEY on the server to enable"} onClick={() => scan("ai")}>AI OCR</button>
         </div>
         {!stamp && input.correction && <button className="w-full rounded-md border border-blue-200 p-2 text-primary"
           onClick={() => { setMode('Side-by-Side'); update({ stamp: { x: 0.04, y: 0.7, width: 0.42, height: 0.24 }, method: 'full redraw' }) }}>
           Place stamp box
         </button>}
-        {error && <p role="alert" className="text-red-600">{error}</p>}
+        {(error || preview.error) && <p role="alert" className="text-red-600">{error || preview.error}</p>}
         <label><input type="checkbox" checked={settings.phone} onChange={e => update({ phone: e.target.checked })} /> Keep Original (Phone Storage)</label>
         <label><input type="checkbox" checked={settings.remove} onChange={e => update({
           remove: e.target.checked, duplicate: input.clusters.length > 1 ? undefined : { x: 0.02, y: 0.72, width: 0.44, height: 0.24 },
@@ -148,18 +153,18 @@ export function EditorModal({ record, aiConfigured, close, save }: {
           {rules.map(rule => <option key={rule}>{rule}</option>)}
         </select>
         <button className="w-full rounded-md border border-blue-200 p-2 text-primary" onClick={() => update({ values: input.correction?.values ?? {} })}>Sync from Excel</button>
-        <label>Label<input value={settings.label} onChange={e => update({ label: e.target.value, method: 'full redraw' })} /></label>
-        {fields.map(field => <label key={field} className="capitalize">{field}
+        <div className="grid grid-cols-2 gap-3"><label className="col-span-2">Label<input value={settings.label} onChange={e => update({ label: e.target.value, method: 'full redraw' })} /></label>
+        {fields.map(field => <label key={field} className={field === "note" ? "col-span-2 capitalize" : "capitalize"}>{field}
           <input className="measurement" value={settings.values[field] ?? ''} onChange={e => update({ values: { ...settings.values, [field]: e.target.value } })} />
-        </label>)}
+        </label>)}</div>
         <label>Edit Method<select value={settings.method} onChange={e => update({ method: e.target.value as EditSettings['method'] })}>
           {methods.map(method => <option key={method}>{method}</option>)}
         </select></label>
         <label>Background &amp; Style<select value={settings.style} onChange={e => update({ style: e.target.value as EditSettings['style'], method: 'full redraw' })}>
           {['auto', 'transparent', 'semi-transparent', 'solid', 'clean-only'].map(style => <option key={style}>{style}</option>)}
         </select></label>
-        <label>Text Size<input type="range" min="0.5" max="1.5" step="0.05" value={settings.scale} onChange={e => update({ scale: +e.target.value })} /></label>
-        <label>Box Opacity<input type="range" min="0" max="1" step="0.05" value={settings.opacity} onChange={e => update({ opacity: +e.target.value, method: 'full redraw' })} /></label>
+        <label>Text Size <span className="measurement float-right">{Math.round(settings.scale * 100)}%</span><input type="range" min="0.5" max="1.5" step="0.05" value={settings.scale} onChange={e => update({ scale: +e.target.value })} /></label>
+        <label>Box Opacity <span className="measurement float-right">{Math.round(settings.opacity * 100)}%</span><input type="range" min="0" max="1" step="0.05" value={settings.opacity} onChange={e => update({ opacity: +e.target.value, method: 'full redraw' })} /></label>
       </aside>
     </div>
   </dialog>

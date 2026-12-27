@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { App } from './App'
+import { App, initialTools } from './App'
 import { download } from './components/Gallery'
 import { hasStatus } from './components/StatusBar'
 import { generateBatch, template } from './demo/generateBatch'
@@ -41,8 +41,21 @@ export function Studio() {
     window.addEventListener('pagehide', cleanup)
     return () => window.removeEventListener('pagehide', cleanup)
   }, [])
-  const [tools, setTools] = useState<Tools>({ method: 'surgical', rule: 'Remove Left, Keep Right' })
-  const demoClusters = useRef<Map<string, WatermarkCluster[]>>()
+  const [tools, setTools] = useState<Tools>(initialTools)
+  const [files, setFiles] = useState<Partial<Record<'zip' | 'sheet',string>>>({})
+  function reset() {
+    void storage.current?.cleanup().catch(() => {})
+    storage.current = undefined
+    setFiles({})
+    setRecords([])
+    setSource(undefined)
+    setTools(initialTools)
+    setRows([])
+    setAiEnabled(false)
+    setLog([])
+    setProblem('')
+    setProgress({done:0, total:0})
+  }
   const write = (line: string) => setLog(previous => [...previous, line])
 
   async function run(task: () => Promise<void>) {
@@ -113,7 +126,6 @@ export function Studio() {
         }
       })
       storage.current = nextStorage
-      demoClusters.current = demo
       setSource(file)
       setRows(sheet)
       setRecords(list)
@@ -132,15 +144,27 @@ export function Studio() {
 
   function upload(kind: 'zip' | 'sheet', file: File) {
     void run(async () => {
-      if (kind === 'zip') {
-        if (rows.length) await process(file, rows)
-        else { setSource(file); write('Loaded ' + file.name + '. Waiting for correction sheet.') }
+      const zip = kind === 'zip'
+      if (!(zip ? /\.zip$/i : /\.(xlsx?|csv)$/i).test(file.name)) {
+        throw new Error(zip ? 'Choose a .zip file containing JPEG photos.' : 'Choose an .xlsx, .xls or .csv sheet.')
+      }
+      const isDemo = records.some(r => r.engine === 'Demo')
+      if (zip) {
+        if (!rows.length || isDemo) {
+          if (!await countPhotos(file)) throw new Error('No JPEG photos found in this ZIP.')
+          if (isDemo) reset()
+          setSource(file)
+          write('Loaded ' + file.name + '. Waiting for correction sheet.')
+        } else await process(file,rows)
+
       } else {
         const sheet = parseSheet(new Uint8Array(await file.arrayBuffer()))
         if (!sheet.length) throw new Error('No correction rows found')
-        if (source) await process(source, sheet)
+        if (isDemo) reset()
+        if (source && !isDemo) await process(source, sheet)
         else { setRows(sheet); write('Loaded ' + sheet.length + ' rows. Waiting for ZIP.') }
       }
+      setFiles(prev => ({...prev,[kind]:file.name}))
     })
   }
 
@@ -175,11 +199,13 @@ export function Studio() {
 
   return <App records={records} rows={rows} progress={progress} busy={busy} log={log} problem={problem}
     aiConfigured={aiConfigured} aiEnabled={aiEnabled} onAiEnabled={setAiEnabled}
-    upload={upload} save={save} onSettings={update}
+    files={files} settings={tools} onReset={reset} upload={upload} save={save} onSettings={update}
     template={() => download(new Blob([template().slice()]), 'fieldstamp-template.xlsx')}
     onLoadDemo={() => void run(async () => {
+      write('Preparing six demo photos…')
       const demo = await generateBatch()
       await process(demo.source, parseSheet(demo.sheet), demo.clusters)
+      setFiles({zip:'survey-demo.zip',sheet:'corrections-demo.xlsx'})
     })}
     onDownload={() => void run(async () => {
       if (!source) return

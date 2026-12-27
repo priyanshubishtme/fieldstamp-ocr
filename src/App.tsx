@@ -79,7 +79,7 @@ export function App({ records = [], rows = [], progress = { done: 0, total: 0 },
         </button>
       </div>
     </header>
-    <main className="wrap">
+    <main className={loaded ? "wrap loaded" : "wrap"}>
       {problem && <p role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{problem}</p>}
       <div className="heading">
         <h1>{active === 'Workspace' ? 'Batch workspace' : active === 'Flags' ? 'Review flags' : 'Excel corrections'}</h1>
