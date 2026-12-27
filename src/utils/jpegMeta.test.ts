@@ -28,3 +28,15 @@ test('GPS mutation keeps XMP, ICC, IPTC, COM and scan bytes', () => {
   assert.deepEqual(joinJPEG(parts.filter(part => !isExif(part))), jpeg)
   assert.deepEqual(restoreMetadata(output, jpeg), output)
 })
+
+test('real JPEG re-encode retains every private APP and comment segment through a GPS patch', async () => {
+  const { default: sharp } = await import('sharp')
+  const source = sharp({create:{ width:32, height:24, channels:3, background:'#227744' }})
+  const encoded = new Uint8Array(await source.jpeg().toBuffer())
+  const privateParts = splitJPEG(jpeg).filter(({marker}) => marker > 224)
+  const [start, app0, ...image] = splitJPEG(encoded)
+  const original = joinJPEG([start, app0, ...privateParts, ...image])
+  const output = mutateExif(restoreMetadata(original, encoded), {latitude:'-12.24'}).bytes
+  assert.deepEqual(splitJPEG(output).filter(part => part.marker > 224 && !isExif(part)), privateParts)
+  assert.equal((await sharp(output).metadata()).width, 32)
+})
