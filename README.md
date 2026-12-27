@@ -9,3 +9,11 @@ Upload a ZIP of JPEG originals and an XLSX, XLS or CSV correction sheet in eithe
 EXIF editing creates a derivative re-stamp of the original photo.
 
 Run `npm test` for the Node tests and `npm run build` for the strict TypeScript check and production build. Set `NODE_ENV=production` and run `npm start` to serve the build.
+
+## OCR experiment
+
+Open `/experimental` to upload one JPEG and compare API and GPU OCR. API is selected on load. GPU mode sends the cropped watermark band to the configured vLLM vision model and falls back to the API on a timeout, an upstream error, an invalid response or missing GPU configuration. The result shows which provider answered.
+
+Set `VLLM_BASE_URL` to an OpenAI-compatible base URL ending in `/v1`, and set `VLLM_MODEL` to the model ID served there. `VLLM_API_KEY` is optional. `VLLM_TIMEOUT_MS` defaults to 8000. Set `GEMINI_API_KEY` to enable the real API path and fallback. These settings stay on the server.
+
+Run `npm run dev:ocr-mock` and open [the mock experiment](http://127.0.0.1:5175/experimental) to exercise both modes using fixtures. Start with `OCR_MOCK_GPU_FAIL=1` to exercise fallback. Mock mode supplies both providers locally and ignores real provider credentials.

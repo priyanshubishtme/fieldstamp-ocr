@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import sharp from 'sharp'
 import { createApp, cropForAI } from './index'
 import { fields } from '../src/types'
+import { createServer } from 'node:http'
+import { readVllmConfig } from './vllm'
 
 async function serve(app: ReturnType<typeof createApp>, after: (cleanup: () => void) => void) {
   const server = app.listen(0, '127.0.0.1')
@@ -81,4 +83,71 @@ test('only bottom 45 percent reaches resized JPEG', async () => {
   assert.equal((await crop.metadata()).width, 768)
   assert.equal((await crop.metadata()).height, 346)
   assert.equal((await crop.raw().toBuffer())[0], 255)
+})
+
+test('experimental OCR uses API by default and falls back from a loopback vLLM mock', async t => {
+  const cluster = { ...Object.fromEntries(fields.map(field => [field, ''])), accuracy: '5.089',
+    side: 'left', box_2d: [0.1, 0.1, 0.8, 0.4], locationText: '', rawText: 'ACC:5.089m',
+    backgroundStyle: 'solid', textColor: '#fff' }
+  let gpuCalls = 0, apiCalls = 0
+  let behavior = 'success'
+  let forwarded: { path?: string; auth?: string; body: any } | undefined
+  const mock = createServer(async (req, res) => {
+    gpuCalls++
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    forwarded = { path: req.url, auth: req.headers.authorization, body: JSON.parse(Buffer.concat(chunks).toString()) }
+    if (behavior === 'timeout') return
+    if (behavior === 'fail') return res.writeHead(503).end()
+    const content = behavior === 'invalid' ? '{"clusters":[{}]}' : JSON.stringify({ clusters: [cluster] })
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ choices: [{ message: { content } }] }))
+  })
+  t.after(() => { mock.closeAllConnections(); mock.close() })
+  await new Promise<void>(resolve => mock.listen(0, '127.0.0.1', resolve))
+  const address = mock.address()
+  assert.ok(address && typeof address !== 'string')
+  const gpu = readVllmConfig({ VLLM_BASE_URL: 'http://127.0.0.1:' + address.port + '/v1/', VLLM_MODEL: 'mock-vision',
+    VLLM_API_KEY: 'test-secret' })!
+  const api = { async create() {
+    apiCalls++
+    return { outputs: [{ type: 'text' as const, text: JSON.stringify({ clusters: [{ ...cluster, accuracy: '6.0000' }] }) }] }
+  } }
+  const url = await serve(createApp('', api, gpu), cleanup => t.after(cleanup))
+  const raw = Buffer.alloc(101 * 101 * 3, 255)
+  raw.fill(0, 0, 55 * 101 * 3)
+  const input = new Uint8Array(await sharp(raw, { raw: { width: 101, height: 101, channels: 3 } }).jpeg().toBuffer())
+  const post = (base: string, mode?: string, body = input) => fetch(base + '/api/experimental/ocr' + (mode ? '?mode=' + mode : ''), {
+    method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body,
+  })
+  assert.deepEqual(await (await fetch(url + '/api/experimental/ocr')).json(), { apiConfigured: true, gpuConfigured: true })
+  assert.equal((await (await post(url)).json()).provider, 'api')
+  assert.equal(gpuCalls, 0)
+  const success = await (await post(url, 'gpu')).json()
+  assert.deepEqual(success, { clusters: [cluster], cropTop: 55 / 101, provider: 'gpu' })
+  assert.equal(apiCalls, 1)
+  assert.equal(gpuCalls, 1)
+  assert.equal(forwarded?.path, '/v1/chat/completions')
+  assert.equal(forwarded?.auth, 'Bearer test-secret')
+  assert.equal(forwarded?.body.model, 'mock-vision')
+  assert.equal(forwarded?.body.response_format.type, 'json_schema')
+  const data = forwarded?.body.messages[0].content[1].image_url.url
+  assert.match(data, /^data:image\/jpeg;base64,/)
+  const band = sharp(Buffer.from(data.split(',')[1], 'base64'))
+  assert.deepEqual([(await band.metadata()).width, (await band.metadata()).height], [768, 350])
+  assert.ok((await band.raw().toBuffer()).every(value => value > 245))
+  for (const failed of ['fail', 'invalid']) {
+    behavior = failed
+    const fallback = await (await post(url, 'gpu')).json()
+    assert.equal(fallback.provider, 'api')
+    assert.equal(fallback.fallback, 'gpu-failed')
+  }
+  behavior = 'timeout'
+  const fastTimeout = await serve(createApp('', api, { ...gpu, timeoutMs: 50 }), cleanup => t.after(cleanup))
+  assert.equal((await (await post(fastTimeout, 'gpu')).json()).fallback, 'gpu-failed')
+  const missing = await serve(createApp('', api), cleanup => t.after(cleanup))
+  assert.equal((await (await post(missing, 'gpu')).json()).fallback, 'gpu-unconfigured')
+  const offline = await serve(createApp(''), cleanup => t.after(cleanup))
+  assert.equal((await post(offline, 'gpu')).status, 503)
+  assert.equal((await post(url, 'gpu', Uint8Array.of(1))).status, 400)
+  assert.equal((await post(url, 'unknown')).status, 400)
 })

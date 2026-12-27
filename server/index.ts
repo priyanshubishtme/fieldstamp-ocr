@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fields } from '../src/types'
 import { parseClusters } from '../src/worker/ocrResponse'
+import { readVllmConfig, recognizeWithVllm, type VllmConfig } from './vllm'
 
 const require = createRequire(import.meta.url)
 const tesseractRoot = dirname(require.resolve('tesseract.js/package.json'))
@@ -28,6 +29,7 @@ const responseSchema = {
     clusters: { type: 'array', items: { type: 'object', properties, required: Object.keys(properties) } },
   },
 }
+const prompt = 'Read only watermark cards. Return one cluster per card. Use empty strings for absent fields. Preserve printed digits and precision. box_2d is [ymin,xmin,ymax,xmax] normalized to 0..1 within this crop. Include all lines in rawText.'
 
 async function prepareCrop(bytes: Buffer) {
   const image = sharp(bytes, { limitInputPixels: 64000000 })
@@ -52,7 +54,7 @@ async function recognize(provider: OcrProvider, crop: Buffer) {
     response_mime_type: 'application/json',
     generation_config: { max_output_tokens: 768 },
     input: [
-      { type: 'text', text: 'Read only watermark cards. Return one cluster per card. Use empty strings for absent fields. Preserve printed digits and precision. box_2d is [ymin,xmin,ymax,xmax] normalized to 0..1 within this crop. Include all lines in rawText.' },
+      { type: 'text', text: prompt },
       { type: 'image', data: crop.toString('base64'), mime_type: 'image/jpeg', resolution: 'low' },
     ],
   })
@@ -68,7 +70,7 @@ async function recognize(provider: OcrProvider, crop: Buffer) {
   }
 }
 
-export function createApp(apiKey = process.env.GEMINI_API_KEY, provider?: OcrProvider) {
+export function createApp(apiKey = process.env.GEMINI_API_KEY, provider?: OcrProvider, gpu?: VllmConfig) {
   const app = express()
   const ai = provider ?? (apiKey ? new GoogleGenAI({ apiKey }).interactions : undefined)
   const localOcrFiles = {
@@ -97,16 +99,54 @@ export function createApp(apiKey = process.env.GEMINI_API_KEY, provider?: OcrPro
       response.status(502).json({ error: 'Unable to read watermark' })
     }
   })
+  app.get('/api/experimental/ocr', (_request, response) => {
+    response.json({ apiConfigured: !!ai, gpuConfigured: !!gpu })
+  })
+  app.post('/api/experimental/ocr', express.raw({ type: 'image/jpeg', limit: '32mb' }), async (request, response) => {
+    const mode = request.query.mode ?? 'api'
+    if (mode !== 'api' && mode !== 'gpu') return response.status(400).json({ error: 'Choose API or GPU mode' })
+    if (!ai && (mode === 'api' || !gpu)) return response.status(503).json({ error: 'No OCR provider configured for this mode' })
+    if (!Buffer.isBuffer(request.body)) return response.status(400).json({ error: 'Expected JPEG bytes' })
+    let band: Awaited<ReturnType<typeof prepareCrop>>
+    try {
+      band = await prepareCrop(request.body)
+    } catch {
+      return response.status(400).json({ error: 'Unable to decode JPEG' })
+    }
+    const { crop, cropTop } = band
+    let fallback: 'gpu-unconfigured' | 'gpu-failed' | undefined
+    if (mode === 'gpu') {
+      fallback = 'gpu-unconfigured'
+      if (gpu) {
+        try {
+          const result = await recognizeWithVllm(gpu, crop, prompt, responseSchema)
+          return response.json({ ...result, cropTop, provider: 'gpu' })
+        } catch {
+          fallback = 'gpu-failed'
+        }
+      }
+    }
+    if (!ai) return response.status(502).json({ error: 'GPU OCR failed and API fallback is unavailable' })
+    try {
+      response.json({ ...await recognize(ai, crop), cropTop, provider: 'api', fallback })
+    } catch {
+      response.status(502).json({ error: 'API OCR failed' })
+    }
+  })
   return app
 }
 
-if (process.argv[1]?.endsWith('server/index.ts') || process.argv[1]?.endsWith('server\\index.ts')) {
-  const app = createApp()
-  if (process.env.NODE_ENV === 'production') app.use(express.static('dist'))
-  else {
+export async function serveStudio(app: ReturnType<typeof createApp>, port: number) {
+  if (process.env.NODE_ENV === 'production') {
+    app.get(['/experimental', '/experimental/'], (_request, response) => response.sendFile('index.html', { root: 'dist' }))
+    app.use(express.static('dist'))
+  } else {
     const vite = await createServer({ server: { middlewareMode: true }, appType: 'spa' })
     app.use(vite.middlewares)
   }
-  const port = Number(process.env.PORT || 5173)
   app.listen(port, '127.0.0.1', () => console.log('FieldStamp on http://127.0.0.1:' + port))
+}
+
+if (process.argv[1]?.endsWith('server/index.ts') || process.argv[1]?.endsWith('server\\index.ts')) {
+  await serveStudio(createApp(undefined, undefined, readVllmConfig()), Number(process.env.PORT || 5173))
 }

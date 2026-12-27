@@ -68,6 +68,7 @@ export function App({ records = [], rows = [], progress = { done: 0, total: 0 },
               </button>
             ))}
           </nav>
+          <a href="/experimental" className="text-sm font-medium text-primary hover:underline">OCR experiment</a>
           <button
             className={`ml-auto rounded-lg px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed ${hasBatch ? 'bg-export' : 'bg-primary'}`}
             onClick={action}
