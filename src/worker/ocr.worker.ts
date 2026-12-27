@@ -53,6 +53,7 @@ async function scan(bytes: Uint8Array) {
       if (!boundaryWords.length) continue
       const rawText = wordLines(words).map(line => line.map(word => word.text).join(' ')).join('\n')
       const values = extractValues(rawText)
+      if (!Object.keys(values).length) continue
       const exact = fields.every(field => values[field] && valid(field, values[field]!) && locateValue(words, field, values[field]!))
       clusters.push({ side, words, values, rawText, exact,
         box: expandToCard(boundaryWords, side, region, { x, y: top, fullWidth: width, fullHeight: height }),
