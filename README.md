@@ -2,6 +2,10 @@
 
 Use this edition to read existing watermarks and compare the proposed changes with each original. Keep the originals for verification and label exports as edited copies. For a batch driven by a correction sheet, see [FieldStamp Spreadsheet](https://github.com/priyanshubishtme/fieldstamp-spreadsheet).
 
+**Where to start**
+
+Use a copy of a single photo. Compare the detected text with the original watermark before exporting a corrected copy. Keep a record of the reason for each change and preserve the originals.
+
 Correct GPS, timestamp, accuracy, elevation and note watermarks on batches of field survey JPEGs. Review the changes side by side, then download a ZIP with the original folder structure and an Excel report.
 
 **Local OCR works without an API key.** The app serves the English Tesseract model from the local Express server. Gemini is optional and starts disabled.
@@ -83,3 +87,7 @@ Run `npm test` for the Node tests and `npm run build` for strict TypeScript and 
 With the development server running without a key, open the [browser pixel check](http://127.0.0.1:5173/fieldstamp-pixel-check.html). It exercises the worker pipeline, decoded pixels, original byte identity, local Tesseract and ZIP contents. A successful run ends with `PASS`.
 
 See [build and implementation contracts](BUILD.md) and [regression checks](MANUAL_CHANGES.md) for developer details.
+
+## Code reuse
+
+The [MIT license](LICENSE) applies to original source code contributed by Priyanshu Bisht and participating collaborators who authorized this license. This grant excludes third-party code, artwork, media, fonts, model weights, datasets, personal documents and branding. Existing notices and attribution requirements remain in effect.
