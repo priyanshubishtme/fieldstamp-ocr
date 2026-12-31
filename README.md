@@ -1,4 +1,6 @@
-# FieldStamp Batch Studio
+# FieldStamp · OCR review
+
+Use this edition to read existing watermarks and compare the proposed changes with each original. Keep the originals for verification and label exports as edited copies. For a batch driven by a correction sheet, see [FieldStamp Spreadsheet](https://github.com/priyanshubishtme/fieldstamp-spreadsheet).
 
 Correct GPS, timestamp, accuracy, elevation and note watermarks on batches of field survey JPEGs. Review the changes side by side, then download a ZIP with the original folder structure and an Excel report.
 
